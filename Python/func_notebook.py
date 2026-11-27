@@ -966,7 +966,7 @@ def fit_all_channels_in_df(
 
 
 
-
+'''
 
 #input a root file with data from several channels
 #plots several randomly picket events for each channel
@@ -1147,7 +1147,7 @@ def plot_sample_signals_from_root(filepath, num_samples=2, device=None, plot_fol
     return save_dir
 
 
-
+'''
 
 
 
@@ -2030,200 +2030,7 @@ def fit_single_channel_data(raw_data, channel, bins=500, num_peaks_to_fit=18, ma
 
 
 
-def compare_parquet_data(parquet_files, target_channel, bins=500, num_peaks=18, max_reduced_chi2=None, output_folder=None, log=False):
-    """
-    Reads multiple parquet files, isolates a channel, calculates the fit.
-    Plots each file individually to disk, then streams them onto a gigantic horizontal canvas.
-    """
-    total_files = len(parquet_files)
-    cols_to_keep = ['channel', 'peak_integral', 'baseline', 'std_dev']
-    
-    # Prepare save directories
-    if output_folder is not None:
-        save_dir = Path(output_folder)
-    else:
-        save_dir = Path(comparisons_folder)
-        
-    save_dir.mkdir(parents=True, exist_ok=True)
-    
-    # Create a temporary folder for the individual PNG slices
-    temp_dir = save_dir / "temp_slices"
-    temp_dir.mkdir(exist_ok=True)
-    
-    final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
-    
-    print(f"Starting plot generation. Total files: {total_files}.")
-    
-    temp_image_paths = []
-    colors = plt.cm.tab10(np.linspace(0, 1, total_files))
 
-    # ==========================================
-    # PHASE 1: Create Individual Plot Columns
-    # ==========================================
-    for col_idx, filepath in enumerate(parquet_files):
-        print(f"--- Processing {col_idx + 1} / {total_files}: {Path(filepath).name} ---")
-        
-        try:
-            # MEMORY FIX 2: Disable pyarrow memory mapping
-            df_chan = pd.read_parquet(
-                filepath, 
-                columns=cols_to_keep,
-                filters=[('channel', '==', target_channel)],
-                engine='pyarrow',
-                memory_map=False
-            )
-        except Exception as e:
-            print(f"Error reading {filepath}: {e}")
-            continue
-            
-        if df_chan.empty:
-            print(f"  -> Warning: Channel '{target_channel}' not found in this file. Skipping.")
-            continue
-            
-        color = colors[col_idx]
-        
-        full_areas = df_chan['peak_integral']
-        fit_results = fit_single_channel_data(full_areas, target_channel, bins=bins, num_peaks_to_fit=num_peaks, max_reduced_chi2=max_reduced_chi2)
-        
-        MAX_POINTS = 1_000_000
-        if len(df_chan) > MAX_POINTS:
-            plot_df = df_chan.sample(n=MAX_POINTS, random_state=42)
-        else:
-            plot_df = df_chan
-            
-        areas = plot_df['peak_integral'].values
-        baselines = plot_df['baseline'].values
-        sigmas = plot_df['std_dev'].values
-        
-        fig, axes = plt.subplots(nrows=4, ncols=1, figsize=(7, 18), dpi=300)
-        
-        metadata = parse_folder_metadata(filepath)
-
-        if metadata.get("is_dark_count", False):
-            conditions = [metadata['temp_c'], 0, metadata['bias_voltage'], metadata["amp_min_v"], metadata["amp_max_v"]]
-        else:
-            conditions = [metadata['temp_c'], metadata['led_voltage'], metadata['bias_voltage'], metadata["amp_min_v"], metadata["amp_max_v"]]
-        
-        hex_gridsize = 80
-        hex_cmap = 'viridis'
-
-        # --- Row 0: Histogram ---
-        ax0 = axes[0]
-        ax0.fill_between(fit_results['bin_centers'], fit_results['counts'], y2=0.1, step='mid', color=color, alpha=0.4)
-        ax0.plot(fit_results['bin_centers'], fit_results['counts'], drawstyle='steps-mid', color=color, alpha=0.9, linewidth=1.2)
-        
-        if fit_results['fit_successful']:
-            ax0.plot(fit_results['bin_centers'], fit_results['expected_counts'], color='red', linestyle='--', 
-                     label=f"Fit (\u03C7\u00B2/ndf = {fit_results['reduced_chi_square']:.2f})")
-
-        if log:
-            ax0.set_yscale('log')
-            ax0.set_ylim(bottom=0.1)
-        else:
-            ax0.set_ylim(bottom=0)
-
-
-        if metadata.get("is_dark_count", False):
-            ax0.set_title(f"Histogram & Fit - {target_channel}\n"
-                f"{float(conditions[0]):.1f} °C / {float(conditions[0])+273.15:.1f} K\n"
-                f"No LED, Dark Count measurement | SiPM: {float(conditions[2]):.1f} V")
-
-
-        else:
-            ax0.set_title(f"Histogram & Fit - {target_channel}\n"
-                f"{float(conditions[0]):.1f} °C / {float(conditions[0])+273.15:.1f} K\n"
-                f"LED: {float(conditions[1]):.2f} V | SiPM: {float(conditions[2]):.1f} V")
-
-
-        ax0.set_xlabel("Area / Integral [a.u.]")
-        ax0.set_ylabel("Counts")
-        ax0.legend(loc="best")
-        ax0.grid(True, linestyle=':', alpha=0.6)
-
-        # --- Rows 1-3: Hexbins ---
-        ax1 = axes[1]
-        hb1 = ax1.hexbin(areas, baselines, gridsize=hex_gridsize, cmap=hex_cmap, mincnt=1, rasterized=True)
-        fig.colorbar(hb1, ax=ax1, label='Counts')
-        ax1.set_title("Baseline vs Area", fontweight='bold')
-        ax1.set_xlabel("Area")
-        ax1.set_ylabel("Baseline")
-
-        ax2 = axes[2]
-        hb2 = ax2.hexbin(areas, sigmas, gridsize=hex_gridsize, cmap=hex_cmap, mincnt=1, rasterized=True)
-        fig.colorbar(hb2, ax=ax2, label='Counts')
-        ax2.set_title("Sigma vs Area", fontweight='bold')
-        ax2.set_xlabel("Area")
-        ax2.set_ylabel("Sigma")
-
-        ax3 = axes[3]
-        hb3 = ax3.hexbin(sigmas, baselines, gridsize=hex_gridsize, cmap=hex_cmap, mincnt=1, rasterized=True)
-        fig.colorbar(hb3, ax=ax3, label='Counts')
-        ax3.set_title("Baseline vs Sigma", fontweight='bold')
-        ax3.set_xlabel("Sigma")
-        ax3.set_ylabel("Baseline")
-
-        plt.tight_layout()
-        
-        # Save this single column as a temporary PNG
-        temp_img_path = temp_dir / f"col_{col_idx:03d}.png"
-        fig.savefig(temp_img_path, format='png', bbox_inches='tight')
-        temp_image_paths.append(temp_img_path)
-
-        # MEMORY FIX 3: Aggressive Teardown
-        fig.clf()
-        plt.close(fig)
-        plt.close('all')
-        
-        del df_chan, plot_df, full_areas, areas, baselines, sigmas
-        gc.collect()
-        # Updated to use 'py' instead of 'pa'
-        py.default_memory_pool().release_unused()
-
-    # ==========================================
-    # PHASE 2: Stitch Images into Gigantic Canvas
-    # ==========================================
-    if not temp_image_paths:
-        print(f"\nERROR: Target channel '{target_channel}' was not found in ANY of the provided files.")
-        try:
-            temp_dir.rmdir()
-        except OSError:
-            pass
-        return 
-        
-    print("\n>>> All files processed. Stitching individual plots into a gigantic canvas... <<<")
-    
-    # Disable PIL protection for massive images (prevents DecompressionBombError)
-    Image.MAX_IMAGE_PIXELS = None
-    
-    # 1. Calculate dimensions WITHOUT keeping files open in memory
-    total_width = 0
-    max_height = 0
-    for p in temp_image_paths:
-        with Image.open(p) as img:
-            total_width += img.size[0]
-            max_height = max(max_height, img.size[1])
-            
-    # 2. Allocate the single giant canvas once
-    gigantic_canvas = Image.new('RGB', (total_width, max_height), color='white')
-    
-    # 3. Open, paste, and close one image at a time
-    x_offset = 0
-    for p in temp_image_paths:
-        with Image.open(p) as img:
-            gigantic_canvas.paste(img, (x_offset, 0))
-            x_offset += img.size[0]
-            
-    # Save the final stitched image directly as PDF
-    gigantic_canvas.save(final_save_path, format="PDF", resolution=300.0)
-    print(f"\nSUCCESS! Gigantic canvas PDF saved to: {final_save_path}")
-    
-    # Cleanup: Delete the temporary images and the temp folder
-    for p in temp_image_paths:
-        p.unlink(missing_ok=True)
-    try:
-        temp_dir.rmdir()
-    except OSError:
-        pass
 '''
 
 
@@ -2337,9 +2144,10 @@ def plot_peak_area_histogram(ax, fit_results, color, metadata, target_channel, l
     bias_v = float(metadata.get('bias_voltage', 0))
     led_v = float(metadata.get('led_voltage', 0))
     mode_prefix = f"{metadata.get('mode', '')} ".strip()
+    channel_label = str(target_channel).replace("ch", "dig", 1)
 
     title_lines = [
-        f"Histogram & Fit - {mode_prefix} {target_channel}",
+        f"Histogram & Fit - {mode_prefix} {channel_label}",
         f"{temp_c:.1f} °C / {temp_c + 273.15:.1f} K"
     ]
     
@@ -2349,11 +2157,15 @@ def plot_peak_area_histogram(ax, fit_results, color, metadata, target_channel, l
         title_lines.append(f"LED: {led_v:.2f} V | SiPM: {bias_v:.1f} V")
 
     ax.set_title("\n".join(title_lines))
-    ax.set_xlabel("Area / Integral [a.u.]")
+    ax.set_xlabel("Area / Integral [ADC]")
     ax.set_ylabel("Counts")
     ax.legend(loc="best")
     ax.grid(True, linestyle=':', alpha=0.6)
 
+
+
+
+    
 # ==========================================
 # 1. MATH & FITTING HELPERS
 # ==========================================
@@ -2397,10 +2209,13 @@ def plot_hexbin(ax, x, y, title, xlabel, ylabel, fig):
 
 
 
-def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid_indices=None):
-    """Extracts ROOT signals and plots them across the provided axes. 
-    Automatically adapts to Type A (Events, negative peaks) and Type B (Data_R, positive peaks)."""
-    
+def plot_signals(axes, root_filepath, target_channel, num_samples, valid_indices=None):
+    """
+    Extracts ROOT signals and plots them. 
+    Automatically adapts to Type A (negative peaks, 64CH windows) 
+    and Type B (positive peaks, 4CH windows).
+    Includes a fallback to plot raw traces if the 3-sigma cut is too strict.
+    """
     if not (root_filepath and Path(root_filepath).exists()):
         for ax in axes: ax.text(0.5, 0.5, "File missing", ha='center')
         return
@@ -2427,13 +2242,13 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
                 is_positive_peak = True
                 data_r_keys = [k for k in f.keys() if k.startswith("Data_R")]
                 
-                # Convert "ch0" to 0 for filtering
                 ch_num = int(target_channel.replace("ch", ""))
                 
                 samples_list = []
                 for k in data_r_keys:
                     for chunk in uproot.iterate({filepath_str: k}, filter_name=["Samples", "Channel"], library="np", step_size="100 MB"):
-                        mask = (chunk["Channel"] == ch_num)
+                        # Cast to int to prevent string/float matching errors in jagged arrays
+                        mask = (chunk["Channel"].astype(int) == ch_num)
                         waves = chunk["Samples"][mask]
                         if len(waves) > 0:
                             if waves.dtype == 'O': waves = np.vstack(waves)
@@ -2451,7 +2266,6 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
             # Randomization and Indexing
             total_rows = len(samples_matrix)
             if valid_indices is not None and len(valid_indices) > 0:
-                # Filter out any indices that might exceed our extracted array
                 valid_indices = [idx for idx in valid_indices if idx < total_rows]
                 search_indices = np.array(valid_indices) if valid_indices else np.arange(total_rows)
             else:
@@ -2463,31 +2277,41 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
         print(f"Error reading ROOT file {root_filepath}: {e}")
         return
 
-    # 2. PLOTTING LOOP
-    plotted_count = 0
+    # 2. TWO-PASS SIGNAL SEARCH
+    valid_candidates = []
+    fallback_candidates = []
     
     for row_idx in search_indices:
-        if plotted_count >= len(axes) or plotted_count >= num_samples:
+        if len(valid_candidates) >= num_samples:
             break
             
         signal = np.asarray(samples_matrix[row_idx], dtype=float)
         valid_mask = ~np.isnan(signal)
         sig = signal[valid_mask]
         
-        if len(sig) < 50:
+        # --- NEW: Dynamic sample length condition ---
+        required_length = peak_end_4 if is_positive_peak else peak_end_64
+        
+        if len(sig) < required_length:
             continue
-
+            
         t = np.arange(len(sig))
 
-        if device is not None:
+        # Dynamic window variables based on File Type (Type B = 4CH, Type A = 64CH)
+        if is_positive_peak:
             bkg_start, bkg_end = baseline_start_4, baseline_end_4
             start_indx, end_indx = max(0, peak_start_4), min(len(t), peak_end_4)
         else:
             bkg_start, bkg_end = baseline_start_64, baseline_end_64
             start_indx, end_indx = max(0, peak_start_64), min(len(t), peak_end_64)
 
-        # Skip if array is too short for the windows
-        if bkg_end > len(sig) or end_indx > len(sig):
+        # Safety clamps for arrays that might be shorter than the global windows
+        bkg_start = min(bkg_start, len(sig) - 1)
+        bkg_end = min(bkg_end, len(sig))
+        start_indx = min(start_indx, len(sig) - 1)
+        end_indx = min(end_indx, len(sig))
+
+        if bkg_start >= bkg_end or start_indx >= end_indx:
             continue
 
         bkg_sig = sig[bkg_start:bkg_end]
@@ -2498,38 +2322,68 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
         if len(sig_window_initial) == 0:
             continue
             
-        # 3. DYNAMIC PEAK FINDING (Positive vs Negative)
+        # Evaluate against 3-sigma cut
+        passed_cut = False
         if is_positive_peak:
-            # --- POSITIVE PEAK LOGIC (Type B) ---
             peak_val = np.max(sig_window_initial)
-            if peak_val < (baseline_val + 3 * sigma_val): 
-                continue 
+            if peak_val >= (baseline_val + 3 * sigma_val): 
+                passed_cut = True
+        else:
+            peak_val = np.min(sig_window_initial)
+            if peak_val <= (baseline_val - 3 * sigma_val): 
+                passed_cut = True
                 
+        # Package row data
+        row_data = {
+            "row_idx": row_idx, "sig": sig, "t": t, 
+            "baseline": baseline_val, "sigma": sigma_val,
+            "start_indx": start_indx, "end_indx": end_indx,
+            "is_positive": is_positive_peak, "passed": passed_cut
+        }
+        
+        if passed_cut:
+            valid_candidates.append(row_data)
+        elif len(fallback_candidates) < num_samples:
+            fallback_candidates.append(row_data)
+
+    # 3. COMBINE AND PLOT
+    # Prioritize valid peaks, but pad with fallbacks if needed to ensure plots render
+    final_plots = valid_candidates.copy()
+    if len(final_plots) < num_samples:
+        needed = num_samples - len(final_plots)
+        final_plots.extend(fallback_candidates[:needed])
+        
+    plotted_count = 0
+    
+    for info in final_plots:
+        ax_sig = axes[plotted_count]
+        
+        sig = info["sig"]
+        t = info["t"]
+        baseline_val = info["baseline"]
+        sigma_val = info["sigma"]
+        start_indx = info["start_indx"]
+        end_indx = info["end_indx"]
+        row_idx = info["row_idx"]
+        
+        sig_window_initial = sig[start_indx:end_indx]
+        
+        # Extrapolate peaks for fill shading
+        if info["is_positive"]:
             peak_idx = start_indx + np.argmax(sig_window_initial)
-            
             ext_start, ext_end = peak_idx, peak_idx
             while ext_start > 0 and sig[ext_start] > baseline_val: ext_start -= 1
             while ext_end < len(sig) - 1 and sig[ext_end] > baseline_val: ext_end += 1
-            
             fill_condition = (sig[ext_start:ext_end + 1] > baseline_val)
         else:
-            # --- NEGATIVE PEAK LOGIC (Type A) ---
-            peak_val = np.min(sig_window_initial)
-            if peak_val > (baseline_val - 3 * sigma_val): 
-                continue 
-                
             peak_idx = start_indx + np.argmin(sig_window_initial)
-            
             ext_start, ext_end = peak_idx, peak_idx
             while ext_start > 0 and sig[ext_start] < baseline_val: ext_start -= 1
             while ext_end < len(sig) - 1 and sig[ext_end] < baseline_val: ext_end += 1
-            
             fill_condition = (sig[ext_start:ext_end + 1] < baseline_val)
 
-        # 4. RENDER PLOT
-        ax_sig = axes[plotted_count]
-        
-        ax_sig.plot(t, sig, label=f'Signal Row {row_idx}', color='blue')
+        # Plot lines
+        ax_sig.plot(t, sig, label=f'Row {row_idx}', color='blue')
         ax_sig.axhline(y=baseline_val, color='green', linestyle='--', label='Baseline')
         ax_sig.axhline(y=baseline_val + sigma_val, color='orange', linestyle='--', label='+/- 1 Sigma')
         ax_sig.axhline(y=baseline_val - sigma_val, color='orange', linestyle='--')
@@ -2549,7 +2403,12 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
             ax_sig.fill_between(t_window, sig_window, baseline_val, where=fill_condition, 
                               color='purple', alpha=0.3, interpolate=True)
     
-        ax_sig.set_title(f"Sample {plotted_count+1} (Row {row_idx})", fontsize=10)
+        # Alert the user if this trace failed the math
+        title = f"Sample {plotted_count+1} (Row {row_idx})"
+        if not info["passed"]:
+            title += " [Failed 3σ Cut]"
+            
+        ax_sig.set_title(title, fontsize=10)
         ax_sig.set_xlabel('Samples')
         ax_sig.set_ylabel('ADC')
         ax_sig.legend(loc='upper right', fontsize='small')
@@ -2557,9 +2416,12 @@ def plot_signals(axes, root_filepath, target_channel, num_samples, device, valid
         
         plotted_count += 1
 
-    # Fill any remaining axes with blank text
+    # Fill any remaining axes with blank text ONLY if the entire file was practically empty
     for i in range(plotted_count, len(axes)):
-        axes[i].text(0.5, 0.5, "No more +/-3 sigma samples available", ha='center', va='center', transform=axes[i].transAxes)
+        axes[i].text(0.5, 0.5, "No waveforms available in file", ha='center', va='center', transform=axes[i].transAxes)
+
+
+
 
 
 # ==========================================
@@ -2590,149 +2452,10 @@ def stitch_images_to_pdf(image_paths, output_path):
 # 4. MAIN ORCHESTRATOR
 # ==========================================
 
+
+
 '''
-def compare_parquet_and_root_data(
-    parquet_files, root_files, target_channel, 
-    bins=500, num_peaks=18, max_reduced_chi2=2,
-    lower_percentile=2.0, upper_percentile=99.9,
-    output_folder=None, log=False, num_samples=5,
-    actual_peaks_to_fit=7, device=None
-):
-    """
-    Reads parquet files for histograms/hexbins and corresponding ROOT files for sample signals.
-    Plots each file individually to disk (11 rows), then streams them onto a gigantic horizontal canvas.
-    """
-    if len(parquet_files) != len(root_files):
-        raise ValueError("The number of parquet files must match the number of ROOT files.")
-        
-    total_files = len(parquet_files)
-    save_dir = Path(output_folder) if output_folder else Path("comparisons_folder")
-    save_dir.mkdir(parents=True, exist_ok=True)
-    temp_dir = save_dir / "temp_slices"
-    temp_dir.mkdir(exist_ok=True)
-    
-    final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
-    print(f"Starting plot generation. Total files: {total_files}.")
-    
-    temp_image_paths = []
-    colors = plt.cm.tab10(np.linspace(0, 1, total_files))
-
-    for col_idx, (pq_filepath, root_filepath) in enumerate(zip(parquet_files, root_files)):
-        print(f"--- Processing {col_idx + 1} / {total_files}: {Path(pq_filepath).name} ---")
-        
-        # --- 1. Read Parquet Data ---
-        try:
-            df_chan = pd.read_parquet(
-                pq_filepath, 
-                columns=['channel', 'peak_integral', 'baseline', 'std_dev'],
-                filters=[('channel', '==', target_channel)],
-                engine='pyarrow',
-                memory_map=False
-            )
-        except Exception as e:
-            print(f"Error reading {pq_filepath}: {e}")
-            continue
-            
-        if df_chan.empty:
-            print(f"  -> Warning: Channel '{target_channel}' not found. Skipping.")
-            continue
-            
-        color = colors[col_idx]
-        
-        # Get metadata (Assumes parse_folder_metadata is available in your environment)
-        metadata = parse_folder_metadata(pq_filepath)
-        if metadata.get("is_dark_count", False):
-            conditions = [metadata['temp_c'], 0, metadata['bias_voltage'], metadata.get("amp_min_v", 0), metadata.get("amp_max_v", 0)]
-        else:
-            conditions = [metadata['temp_c'], metadata['led_voltage'], metadata['bias_voltage'], metadata.get("amp_min_v", 0), metadata.get("amp_max_v", 0)]
-
-        # Get peak fit results (Assumes fit_single_channel_data is available in your environment)
-        fit_results = fit_single_channel_data(
-            df_chan['peak_integral'], target_channel, bins=bins, 
-            num_peaks_to_fit=num_peaks, max_reduced_chi2=max_reduced_chi2,
-            lower_percentile=lower_percentile, upper_percentile=upper_percentile,
-            actual_peaks_to_fit=actual_peaks_to_fit
-        )
-        
-        MAX_POINTS = 1_000_000
-        plot_df = df_chan.sample(n=MAX_POINTS, random_state=42) if len(df_chan) > MAX_POINTS else df_chan
-            
-        areas = plot_df['peak_integral'].values
-        baselines = plot_df['baseline'].values
-        sigmas = plot_df['std_dev'].values
-        
-        # Setup Figure: 3 Hists + 5 Signals + 3 Hexbins = 11 Rows
-        fig, axes = plt.subplots(nrows=11, ncols=1, figsize=(7, 44), dpi=300)
-
-        # Row 0: Peak Area Histogram
-        plot_peak_area_histogram(axes[0], fit_results, color, metadata, conditions, target_channel, log)
-
-
-
-        if fit_results.get("fit_successful") and len(fit_results.get("peak_params", [])) > 0:
-            first_mus = fit_results["peak_params"][:5, 0]
-            
-            # 1. Draw the vertical lines
-            for mu in first_mus:
-                axes[0].axvline(x=mu, color='black', linestyle=':', alpha=0.7)
-            
-            # 2. Create a combined label string
-            mu_text = "\n".join([f"μ{idx}: {mu:.0f}" for idx, mu in enumerate(first_mus)])
-            
-            # 3. Place the text box in the top right (x=0.98, y=0.80 prevents overlapping the main legend)
-            axes[0].text(0.98, 0.80, mu_text, transform=axes[0].transAxes, 
-                         va='top', ha='right', fontsize=9,
-                         bbox=dict(facecolor='white', alpha=0.9, edgecolor='lightgray', pad=4))
-        
-        # Rows 1 & 2: Gaussian fit histograms for Baseline and Sigma
-        fit_and_plot_gaussian_hist(axes[1], baselines, "Baseline Histogram", "Baseline", 'green', log)
-        fit_and_plot_gaussian_hist(axes[2], sigmas, "Sigma Histogram", "Sigma", 'orange', log)
-
-        # Rows 3-7: Sample Signals
-        plot_signals(axes[3:8], root_filepath, target_channel, num_samples, device)
-
-        # Rows 8-10: Hexbins
-        plot_hexbin(axes[8], areas, baselines, "Baseline vs Area", "Area", "Baseline", fig)
-        plot_hexbin(axes[9], areas, sigmas, "Sigma vs Area", "Area", "Sigma", fig)
-        plot_hexbin(axes[10], sigmas, baselines, "Baseline vs Sigma", "Sigma", "Baseline", fig)
-
-        plt.tight_layout()
-        
-        # Save temp image
-        temp_img_path = temp_dir / f"col_{col_idx:03d}.png"
-        fig.savefig(temp_img_path, format='png', bbox_inches='tight')
-        temp_image_paths.append(temp_img_path)
-
-        # Aggressive Teardown
-        fig.clf()
-        plt.close(fig)
-        plt.close('all')
-        
-        del df_chan, plot_df, areas, baselines, sigmas
-        gc.collect()
-        py.default_memory_pool().release_unused()
-
-    # Stitching Phase
-    if not temp_image_paths:
-        print(f"\nERROR: Target channel '{target_channel}' was not found in ANY files.")
-        try: temp_dir.rmdir()
-        except OSError: pass
-        return 
-        
-    print("\n>>> All files processed. Stitching individual plots into a gigantic canvas... <<<")
-    stitch_images_to_pdf(temp_image_paths, final_save_path)
-    print(f"\nSUCCESS! Gigantic canvas PDF saved to: {final_save_path}")
-    
-    # Cleanup Temp Files
-    for p in temp_image_paths:
-        p.unlink(missing_ok=True)
-    try: temp_dir.rmdir()
-    except OSError: pass
-'''
-
-
-
-
+#Backup
 def compare_parquet_and_root_data(
     parquet_files, root_files, target_channel, 
     bins=500, num_peaks=18, max_reduced_chi2=2,
@@ -2753,18 +2476,12 @@ def compare_parquet_and_root_data(
     save_dir.mkdir(parents=True, exist_ok=True)
     final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
     
-    # ==========================================
-    # NEW: Skip computation if the PDF exists
-    # ==========================================
     if final_save_path.exists():
         print(f"Skipping channel '{target_channel}': {final_save_path} already exists.")
         return
-    # ==========================================
-    
+        
     colors = plt.cm.tab10(np.linspace(0, 1, len(parquet_files)))
     temp_image_paths = []
-    
-    # --- NEW: List to store our metadata and mu values for each file ---
     summary_data = []
 
     print(f"Starting plot generation for '{target_channel}'. Total files: {len(parquet_files)}.")
@@ -2796,31 +2513,25 @@ def compare_parquet_and_root_data(
                 actual_peaks_to_fit=actual_peaks_to_fit
             )
             
-            # --- NEW: Extract first 4 mu values and merge with metadata ---
             run_summary = metadata.copy()
             run_summary["file_name"] = Path(pq_filepath).name
             
-            # Explicitly extract the requested metadata columns (defaults to None if missing)
             run_summary["temp_c"] = metadata.get("temp_c")
             run_summary["time_ns"] = metadata.get("time_ns")
             run_summary["bias_voltage"] = metadata.get("bias_voltage")
             run_summary["led_voltage"] = metadata.get("led_voltage")
             
-            # Pre-fill with NaNs in case the fit failed
             for i in range(4):
                 run_summary[f"mu_{i}"] = np.nan
                 
             if fit_results.get("fit_successful") and len(fit_results.get("peak_params", [])) > 0:
                 params = fit_results["peak_params"]
-                # Safely grab up to 4 mus
                 num_to_extract = min(4, len(params))
                 for i in range(num_to_extract):
-                    run_summary[f"mu_{i}"] = float(params[i, 0]) # Index 0 is mu, Index 1 is sigma
+                    run_summary[f"mu_{i}"] = float(params[i, 0])
             
             summary_data.append(run_summary)
-            # -------------------------------------------------------------
 
-            # Subsample if necessary
             MAX_POINTS = 1_000_000
             plot_df = df_chan.sample(n=MAX_POINTS, random_state=42) if len(df_chan) > MAX_POINTS else df_chan
             
@@ -2828,16 +2539,13 @@ def compare_parquet_and_root_data(
             baselines = plot_df['baseline'].values
             sigmas = plot_df['std_dev'].values
             
-            # --- FILTER OUTLIERS FOR HISTOGRAMS ---
             filtered_baselines = filter_extreme_outliers(baselines, multiplier=5.0)
             filtered_sigmas = filter_extreme_outliers(sigmas, multiplier=5.0)
             
             fig, axes = plt.subplots(nrows=11, ncols=1, figsize=(7, 44), dpi=300)
 
-            # Row 0: Peak Area Histogram
             plot_peak_area_histogram(axes[0], fit_results, colors[col_idx], metadata, target_channel, log)
 
-            # Draw vertical lines for first 5 peaks
             if fit_results.get("fit_successful") and len(fit_results.get("peak_params", [])) > 0:
                 first_mus = fit_results["peak_params"][:5, 0]
                 for mu in first_mus:
@@ -2847,47 +2555,27 @@ def compare_parquet_and_root_data(
                 axes[0].text(0.98, 0.80, mu_text, transform=axes[0].transAxes, va='top', ha='right', 
                              fontsize=9, bbox=dict(facecolor='white', alpha=0.9, edgecolor='lightgray', pad=4))
             
-            # Rows 1 & 2: Gaussian fit histograms (using filtered data)
             fit_and_plot_gaussian_hist(axes[1], filtered_baselines, "Baseline Histogram", "Baseline", 'green')
             fit_and_plot_gaussian_hist(axes[2], filtered_sigmas, "Sigma Histogram", "Sigma", 'orange')
 
-            # --- NEW: 3-Sigma Filter for Sample Signals ---
-            mean_bl, std_bl = df_chan['baseline'].mean(), df_chan['baseline'].std()
-            mean_sd, std_sd = df_chan['std_dev'].mean(), df_chan['std_dev'].std()
-            
-            valid_mask = (
-                (np.abs(df_chan['baseline'] - mean_bl) <= 3 * std_bl) &
-                (np.abs(df_chan['std_dev'] - mean_sd) <= 3 * std_sd)
-            )
-            
-            valid_event_indices = df_chan[valid_mask].index.to_list()
-            
-            if len(valid_event_indices) < num_samples:
-                print("Warning: Not enough events passed the 3-sigma filter. Falling back to all indices.")
-                valid_event_indices = df_chan.index.to_list()
+            # --- FIXED: Set valid_indices=None so ROOT parses all events naturally ---
+            plot_signals(axes[3:8], root_filepath, target_channel, num_samples, device, valid_indices=None)
 
-            # Rows 3-7: Sample Signals
-            plot_signals(axes[3:8], root_filepath, target_channel, num_samples, device, valid_indices=valid_event_indices)
-
-            # Rows 8-10: Hexbins
             plot_hexbin(axes[8], areas, baselines, "Baseline vs Area", "Area", "Baseline", fig)
             plot_hexbin(axes[9], areas, sigmas, "Sigma vs Area", "Area", "Sigma", fig)
             plot_hexbin(axes[10], sigmas, baselines, "Baseline vs Sigma", "Sigma", "Baseline", fig)
 
             plt.tight_layout()
             
-            # Save temp image
             temp_img_path = temp_dir_path / f"col_{col_idx:03d}.png"
             fig.savefig(temp_img_path, format='png', bbox_inches='tight')
             temp_image_paths.append(temp_img_path)
 
-            # Aggressive Teardown
             plt.close(fig)
             plt.close('all')
             del df_chan, plot_df, areas, baselines, sigmas, filtered_baselines, filtered_sigmas
             gc.collect()
 
-        # Stitching Phase
         if not temp_image_paths:
             print(f"\nERROR: Target channel '{target_channel}' was not found in ANY files.")
             return 
@@ -2896,7 +2584,6 @@ def compare_parquet_and_root_data(
         stitch_images_to_pdf(temp_image_paths, final_save_path)
         print(f"SUCCESS! Gigantic canvas PDF saved to: {final_save_path}")
         
-        # --- Save the summary DataFrame to Parquet ---
         if summary_data and parquet_output_folder:
             summary_df = pd.DataFrame(summary_data)
             parquet_output_folder = Path(parquet_output_folder)
@@ -2913,6 +2600,7 @@ def compare_parquet_and_root_data(
             summary_df.to_parquet(parquet_path, index=False)
             print(f"SUCCESS! Mu parameters and metadata saved to: {parquet_path}")
 
+'''
 
 
 
@@ -2920,95 +2608,648 @@ def compare_parquet_and_root_data(
 
 
 
-from pathlib import Path
+
+
+
+def fit_first_five_peaks_for_gain(
+    raw_data, bins=500, max_peaks=5, lower_percentile=0.0, upper_percentile=99.9
+):
+    """
+    Fits the first `max_peaks` (starting at the pedestal) of a dataset to extract gain.
+    Includes a background constant and linear sigma expansion for higher-order peaks.
+    """
+    raw_data = -1.0 * np.asarray(raw_data.dropna(), dtype=float)
+    if raw_data.size == 0:
+        return None
+
+    min_val, max_val = np.percentile(raw_data, [lower_percentile, upper_percentile])
+    raw_data = raw_data[(raw_data >= min_val) & (raw_data <= max_val)]
+    if raw_data.size < 2:
+        return None
+
+    counts, bin_edges = np.histogram(raw_data, bins=bins)
+    bin_centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
+    bin_width = float(bin_centers[1] - bin_centers[0])
+
+    # 1. Use zero-padding ('constant') instead of 'reflect' and lighter smoothing
+    #    so a narrow pedestal near bin 0 keeps its sharp left drop.
+    smoothed_counts = gaussian_filter1d(counts.astype(float), sigma=1.0, mode='constant', cval=0.0)
+    log_counts = np.log1p(np.maximum(smoothed_counts, 0.0))
+
+    # 2. Pad by 1 bin of 0 on each side so peaks right at bin 0 are still detected
+    #    with their full prominence.
+    padded_log = np.pad(log_counts, pad_width=1, mode='constant', constant_values=0.0)
+    peaks, _ = find_peaks(
+        padded_log,
+        prominence=0.5,
+        distance=max(2, bins // 100),
+    )
+    peaks = peaks - 1  # map back to original bin indices
+
+    if len(peaks) < 2:
+        print("Could not find enough peaks to estimate gain.")
+        return None
+
+    peaks = np.sort(peaks)
+    peak_locations = bin_centers[peaks]
+    gain_guess = float(np.median(np.diff(peak_locations[:max_peaks])))
+    if gain_guess <= 0:
+        return None
+
+    # 3. Safety net: if a very low-count pedestal still missed prominence=0.5,
+    #    walk left in steps of `gain_guess` to recover it.
+    peak_list = list(peaks[:max_peaks])
+    while True:
+        first_mu = float(bin_centers[peak_list[0]])
+        expected_prev = first_mu - gain_guess
+        if expected_prev < bin_centers[0] - 0.15 * gain_guess:
+            break
+
+        search_mask = (
+            (bin_centers >= expected_prev - 0.25 * gain_guess)
+            & (bin_centers <= expected_prev + 0.25 * gain_guess)
+        )
+        if not np.any(search_mask):
+            break
+
+        cand_indices = np.flatnonzero(search_mask)
+        cand_idx = int(cand_indices[np.argmax(counts[cand_indices])])
+        cand_x = float(bin_centers[cand_idx])
+        cand_h = float(counts[cand_idx])
+
+        valley_mask = (
+            (bin_centers > cand_x + 0.20 * gain_guess)
+            & (bin_centers < first_mu - 0.20 * gain_guess)
+        )
+        valley_min = float(np.min(counts[valley_mask])) if np.any(valley_mask) else 0.0
+        valley_med = float(np.median(counts[valley_mask])) if np.any(valley_mask) else 0.0
+
+        ref_height = float(np.max(counts[peak_list]))
+        is_pedestal = (
+            cand_h >= max(10.0, 0.01 * ref_height)
+            and cand_h > valley_med + 5.0 * np.sqrt(max(valley_med, 1.0))
+            and valley_min < 0.5 * cand_h
+        )
+        if not is_pedestal:
+            break
+
+        peak_list.insert(0, cand_idx)
+        peak_list = peak_list[:max_peaks]
+
+    target_peaks = np.array(peak_list, dtype=int)
+    peak_locations = bin_centers[target_peaks]
+    gain_guess = float(np.median(np.diff(peak_locations))) if len(peak_locations) >= 2 else gain_guess
+    mu_0_guess = float(peak_locations[0])
+
+    # 4. Fit window stops in the valley BEFORE the (max_peaks + 1)-th peak
+    fit_min_x = mu_0_guess - 0.5 * gain_guess
+    fit_max_x = mu_0_guess + (max_peaks - 0.5) * gain_guess
+    fit_mask = (bin_centers >= fit_min_x) & (bin_centers <= fit_max_x)
+
+    x_fit = bin_centers[fit_mask]
+    y_fit = counts[fit_mask].astype(float)
+
+    if len(x_fit) <= 5 + max_peaks:
+        print("Not enough bins in fit window.")
+        return None
+
+    sigma_0_guess = max(gain_guess * 0.05, bin_width * 0.5)
+    sigma_step_guess = gain_guess * 0.01
+    max_count = max(float(np.max(y_fit)), 1.0)
+    bg_const_guess = float(np.clip(np.percentile(y_fit, 5), 0.0, max_count * 0.5))
+
+    def multi_gaussian(x, *params):
+        y = np.full_like(x, params[0], dtype=float)
+        mu_0, gain, sigma_0, sigma_step = params[1], params[2], params[3], params[4]
+        for i in range(max_peaks):
+            amplitude = params[5 + i]
+            mu_i = mu_0 + (i * gain)
+            sigma_i = max(sigma_0 + (i * sigma_step), 1e-6)
+            y += amplitude * np.exp(-0.5 * ((x - mu_i) / sigma_i) ** 2)
+        return y
+
+    lower_sig0 = min(1e-3, 0.25 * sigma_0_guess)
+    upper_sig0 = max(gain_guess * 0.5, sigma_0_guess * 2.0)
+
+    # Indices: [bg_const, mu_0, gain, sigma_0, sigma_step, A0, A1, ...]
+    p0 = [bg_const_guess, mu_0_guess, gain_guess, sigma_0_guess, sigma_step_guess]
+    lower_bounds = [0.0, mu_0_guess - 0.35 * gain_guess, gain_guess * 0.5, lower_sig0, 0.0]
+    upper_bounds = [max_count, mu_0_guess + 0.35 * gain_guess, gain_guess * 1.5, upper_sig0, gain_guess * 0.2]
+
+    for p in target_peaks:
+        amp = max(float(counts[p]), 1.0)
+        p0.append(amp)
+        lower_bounds.append(0.0)
+        upper_bounds.append(max(amp * 2.5, max_count * 1.5))
+
+    while len(p0) < 5 + max_peaks:
+        p0.append(1.0)
+        lower_bounds.append(0.0)
+        upper_bounds.append(max_count * 1.5)
+
+    # 5. Match Poisson weighting used in your χ²/ndf calculation
+    y_err = np.maximum(np.sqrt(y_fit), 1.0)
+
+    try:
+        popt, pcov = curve_fit(
+            multi_gaussian,
+            x_fit,
+            y_fit,
+            p0=p0,
+            sigma=y_err,
+            absolute_sigma=True,
+            bounds=(lower_bounds, upper_bounds),
+            maxfev=20000,
+        )
+        extracted_gain = float(popt[2])
+        print(f"Fit successful! Extracted Gain: {extracted_gain:.2f}")
+        return extracted_gain, popt, x_fit, y_fit
+
+    except Exception as e:
+        print(f"Fit failed: {e}")
+        return None
+
+
+
+
+
+
+
+
+
+def compare_parquet_and_root_data(
+    parquet_files, root_files, target_channel, 
+    bins=500, max_peaks=5, max_reduced_chi2=2.0,
+    lower_percentile=1.0, upper_percentile=99.9,
+    plot_output_folder="comparisons_folder",
+    parquet_output_folder=None,
+    log=False, num_samples=5
+):
+    if len(parquet_files) != len(root_files):
+        raise ValueError("The number of parquet and ROOT files must match.")
+        
+    save_dir = Path(plot_output_folder)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
+    
+    if final_save_path.exists():
+        print(f"Skipping channel '{target_channel}': {final_save_path} already exists.")
+        return
+        
+    colors = plt.cm.tab10(np.linspace(0, 1, len(parquet_files)))
+    temp_image_paths = []
+    summary_data = []
+
+    print(f"Starting plot generation for '{target_channel}'. Total files: {len(parquet_files)}.")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_dir_path = Path(temp_dir)
+
+        for col_idx, (pq_filepath, root_filepath) in enumerate(zip(parquet_files, root_files)):
+            print(f"--- Processing {col_idx + 1} / {len(parquet_files)}: {Path(pq_filepath).name} ---")
+            
+            try:
+                df_chan = pd.read_parquet(
+                    pq_filepath, 
+                    columns=['channel', 'peak_integral', 'baseline', 'std_dev'],
+                    filters=[('channel', '==', target_channel)]
+                )
+            except Exception as e:
+                print(f"Error reading {pq_filepath}: {e}")
+                continue
+                
+            if df_chan.empty:
+                print(f"  -> Warning: Channel '{target_channel}' not found. Skipping.")
+                continue
+            
+            fit_output = fit_first_five_peaks_for_gain(
+                df_chan['peak_integral'], 
+                bins=bins, 
+                max_peaks=max_peaks,
+                lower_percentile=lower_percentile,
+                upper_percentile=upper_percentile
+            )
+            
+            # Convert negative peak integrals to positive areas for the histogram
+            raw_data = -1 * np.array(df_chan['peak_integral'].dropna(), dtype=float)
+            min_val = np.percentile(raw_data, lower_percentile)
+            max_val = np.percentile(raw_data, upper_percentile)
+            raw_data = raw_data[(raw_data >= min_val) & (raw_data <= max_val)]
+            
+            counts, bin_edges = np.histogram(raw_data, bins=bins)
+            bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+            
+            fit_results = {
+                "fit_successful": False, 
+                "peak_params": [], 
+                "popt": None, 
+                "reduced_chi_square": np.nan,
+                "bin_centers": bin_centers,
+                "bin_edges": bin_edges,
+                "counts": counts,
+                "expected_counts": None,
+                "ndf": 0,
+                "chi_square": np.nan
+            }
+            
+            if fit_output is not None:
+                gain, popt, x_fit, y_fit = fit_output
+                bg_const, mu_0, sigma_0, sigma_step = popt[0], popt[1], popt[3], popt[4]
+                
+                def eval_multi_gaussian(x, *params):
+                    y = np.full_like(x, params[0], dtype=float) 
+                    m0, g, sig0, sig_step = params[1], params[2], params[3], params[4]
+                    for i in range(len(params) - 5):
+                        sig_i = sig0 + (i * sig_step)
+                        y += params[5 + i] * np.exp(-0.5 * ((x - (m0 + i * g)) / sig_i) ** 2)
+                    return y
+                
+                expected_y_fit = eval_multi_gaussian(x_fit, *popt)
+                y_err_fit = np.maximum(np.sqrt(y_fit), 1.0)
+                
+                chi_square = np.sum(((y_fit - expected_y_fit) ** 2) / (y_err_fit ** 2))
+                ndf = len(y_fit) - len(popt)
+                reduced_chi_square = chi_square / ndf if ndf > 0 else np.inf
+                
+                if max_reduced_chi2 is None or reduced_chi_square <= max_reduced_chi2:
+                    peak_params = np.array([[mu_0 + (i * gain), sigma_0 + (i * sigma_step)] for i in range(max_peaks)])
+                    expected_counts_full = eval_multi_gaussian(bin_centers, *popt)
+                    
+                    fit_results.update({
+                        "fit_successful": True,
+                        "peak_params": peak_params,
+                        "popt": popt,
+                        "reduced_chi_square": reduced_chi_square,
+                        "expected_counts": expected_counts_full,
+                        "chi_square": chi_square,
+                        "ndf": ndf
+                    })
+                else:
+                    print(f"  -> Fit rejected: Reduced χ² ({reduced_chi_square:.2f}) > threshold ({max_reduced_chi2}). Plotting histogram only.")
+                    fit_results["reduced_chi_square"] = reduced_chi_square
+
+            metadata = parse_folder_metadata(pq_filepath)
+            run_summary = {
+                "file_name": Path(pq_filepath).name,
+                "temp_c": metadata.get("temp_c"),
+                "time_ns": metadata.get("time_ns"),
+                "bias_voltage": metadata.get("bias_voltage"),
+                "led_voltage": metadata.get("led_voltage")
+            }
+            
+            # Dynamically extract all fitted peaks up to max_peaks
+            for i in range(max_peaks):
+                run_summary[f"mu_{i}"] = np.nan
+                
+            if fit_results["fit_successful"]:
+                num_to_extract = min(max_peaks, len(fit_results["peak_params"]))
+                for i in range(num_to_extract):
+                    run_summary[f"mu_{i}"] = float(fit_results["peak_params"][i, 0])
+            
+            summary_data.append(run_summary)
+
+            MAX_POINTS = 1_000_000
+            plot_df = df_chan.sample(n=MAX_POINTS, random_state=42) if len(df_chan) > MAX_POINTS else df_chan
+            
+            # Convert areas to positive values to match the histogram
+            areas = -1 * plot_df['peak_integral'].values
+            baselines = plot_df['baseline'].values
+            sigmas = plot_df['std_dev'].values
+            
+            filtered_baselines = filter_extreme_outliers(baselines, multiplier=5.0)
+            filtered_sigmas = filter_extreme_outliers(sigmas, multiplier=5.0)
+            
+            # Dynamic subplot layout based on num_samples
+            nrows = 6 + num_samples
+            fig, axes = plt.subplots(nrows=nrows, ncols=1, figsize=(7, 4 * nrows), dpi=300)
+
+            plot_peak_area_histogram(axes[0], fit_results, colors[col_idx], metadata, target_channel, log)
+            if log:
+                axes[0].set_yscale('log')
+
+            if fit_results["fit_successful"]:
+                first_mus = fit_results["peak_params"][:max_peaks, 0]
+                for mu in first_mus:
+                    axes[0].axvline(x=mu, color='black', linestyle=':', alpha=0.7)
+                
+                mu_text = "\n".join([f"μ{idx}: {mu:.0f}" for idx, mu in enumerate(first_mus)])
+                axes[0].text(0.98, 0.80, mu_text, transform=axes[0].transAxes, va='top', ha='right', 
+                             fontsize=9, bbox=dict(facecolor='white', alpha=0.9, edgecolor='lightgray', pad=4))
+            
+            fit_and_plot_gaussian_hist(axes[1], filtered_baselines, "Baseline Histogram", "Baseline", 'green')
+            if log:
+                axes[1].set_yscale('log')
+                
+            fit_and_plot_gaussian_hist(axes[2], filtered_sigmas, "Sigma Histogram", "Sigma", 'orange')
+            if log:
+                axes[2].set_yscale('log')
+
+            plot_signals(axes[3 : 3 + num_samples], root_filepath, target_channel, num_samples, valid_indices=None)
+
+            plot_hexbin(axes[3 + num_samples], areas, baselines, "Baseline vs Area", "Area", "Baseline", fig)
+            plot_hexbin(axes[4 + num_samples], areas, sigmas, "Sigma vs Area", "Area", "Sigma", fig)
+            plot_hexbin(axes[5 + num_samples], sigmas, baselines, "Baseline vs Sigma", "Sigma", "Baseline", fig)
+
+            plt.tight_layout()
+            
+            temp_img_path = temp_dir_path / f"col_{col_idx:03d}.png"
+            fig.savefig(temp_img_path, format='png', bbox_inches='tight')
+            temp_image_paths.append(temp_img_path)
+
+            plt.close(fig)
+            del df_chan, plot_df, areas, baselines, sigmas, filtered_baselines, filtered_sigmas
+            gc.collect()
+
+        if not temp_image_paths:
+            print(f"\nERROR: Target channel '{target_channel}' was not found in ANY files.")
+            return 
+            
+        print("\n>>> All files processed. Stitching individual plots into a gigantic canvas... <<<")
+        stitch_images_to_pdf(temp_image_paths, final_save_path)
+        print(f"SUCCESS! Gigantic canvas PDF saved to: {final_save_path}")
+        
+        if summary_data and parquet_output_folder:
+            summary_df = pd.DataFrame(summary_data)
+            parquet_output_folder = Path(parquet_output_folder)
+            parquet_output_folder.mkdir(parents=True, exist_ok=True)
+            parquet_path = parquet_output_folder / f"{target_channel}_mu_summary.parquet"
+            
+            target_meta_cols = ["temp_c", "time_ns", "bias_voltage", "led_voltage"]
+            cols = summary_df.columns.tolist()
+            mu_cols = [c for c in cols if c.startswith('mu_')]
+            other_cols = [c for c in cols if c not in mu_cols and c not in target_meta_cols and c != "file_name"]
+            
+            summary_df = summary_df[["file_name"] + target_meta_cols + mu_cols + other_cols]
+            summary_df.to_parquet(parquet_path, index=False)
+            print(f"SUCCESS! Mu parameters and metadata saved to: {parquet_path}")
+
+'''
+def compare_parquet_and_root_data(
+    parquet_files, root_files, target_channel, 
+    bins=500, max_peaks=5, max_reduced_chi2=2.0,
+    lower_percentile=1.0, upper_percentile=99.9,
+    plot_output_folder="comparisons_folder",
+    parquet_output_folder=None,
+    log=False, num_samples=5
+):
+    if len(parquet_files) != len(root_files):
+        raise ValueError("The number of parquet and ROOT files must match.")
+        
+    save_dir = Path(plot_output_folder)
+    save_dir.mkdir(parents=True, exist_ok=True)
+    final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
+    
+    if final_save_path.exists():
+        print(f"Skipping channel '{target_channel}': {final_save_path} already exists.")
+        return
+        
+    colors = plt.cm.tab10(np.linspace(0, 1, len(parquet_files)))
+    temp_image_paths = []
+    summary_data = []
+
+    print(f"Starting plot generation for '{target_channel}'. Total files: {len(parquet_files)}.")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_dir_path = Path(temp_dir)
+
+        for col_idx, (pq_filepath, root_filepath) in enumerate(zip(parquet_files, root_files)):
+            print(f"--- Processing {col_idx + 1} / {len(parquet_files)}: {Path(pq_filepath).name} ---")
+            
+            try:
+                df_chan = pd.read_parquet(
+                    pq_filepath, 
+                    columns=['channel', 'peak_integral', 'baseline', 'std_dev'],
+                    filters=[('channel', '==', target_channel)]
+                )
+            except Exception as e:
+                print(f"Error reading {pq_filepath}: {e}"); continue
+                
+            if df_chan.empty:
+                print(f"  -> Warning: Channel '{target_channel}' not found. Skipping."); continue
+            
+            fit_output = fit_first_five_peaks_for_gain(
+                df_chan['peak_integral'], 
+                bins=bins, 
+                max_peaks=max_peaks,
+                lower_percentile=lower_percentile,
+                upper_percentile=upper_percentile
+            )
+            
+            raw_data = np.array(df_chan['peak_integral'].dropna(), dtype=float)
+            raw_data = -1 * raw_data
+            min_val = np.percentile(raw_data, lower_percentile)
+            max_val = np.percentile(raw_data, upper_percentile)
+            raw_data = raw_data[(raw_data >= min_val) & (raw_data <= max_val)]
+            
+            counts, bin_edges = np.histogram(raw_data, bins=bins)
+            bin_centers = (bin_edges[:-1] + bin_edges[1:]) / 2
+            
+            fit_results = {
+                "fit_successful": False, 
+                "peak_params": [], 
+                "popt": None, 
+                "reduced_chi_square": np.nan,
+                "bin_centers": bin_centers,
+                "bin_edges": bin_edges,
+                "counts": counts,
+                "expected_counts": None,
+                "ndf": 0,
+                "chi_square": np.nan
+            }
+            
+            if fit_output is not None:
+                gain, popt, x_fit, y_fit = fit_output
+                bg_const, mu_0, sigma_0, sigma_step = popt[0], popt[1], popt[3], popt[4]
+                
+                def eval_multi_gaussian(x, *params):
+                    y = np.full_like(x, params[0], dtype=float) 
+                    m0, g, sig0, sig_step = params[1], params[2], params[3], params[4]
+                    for i in range(len(params) - 5):
+                        sig_i = sig0 + (i * sig_step)
+                        y += params[5 + i] * np.exp(-0.5 * ((x - (m0 + i * g)) / sig_i) ** 2)
+                    return y
+                
+                expected_y_fit = eval_multi_gaussian(x_fit, *popt)
+                y_err_fit = np.maximum(np.sqrt(y_fit), 1.0)
+                
+                chi_square = np.sum(((y_fit - expected_y_fit) ** 2) / (y_err_fit ** 2))
+                ndf = len(y_fit) - len(popt)
+                reduced_chi_square = chi_square / ndf if ndf > 0 else np.inf
+                
+                if max_reduced_chi2 is None or reduced_chi_square <= max_reduced_chi2:
+                    peak_params = np.array([[mu_0 + (i * gain), sigma_0 + (i * sigma_step)] for i in range(max_peaks)])
+                    expected_counts_full = eval_multi_gaussian(bin_centers, *popt)
+                    
+                    fit_results.update({
+                        "fit_successful": True,
+                        "peak_params": peak_params,
+                        "popt": popt,
+                        "reduced_chi_square": reduced_chi_square,
+                        "expected_counts": expected_counts_full,
+                        "chi_square": chi_square,
+                        "ndf": ndf
+                    })
+                else:
+                    print(f"  -> Fit rejected: Reduced χ² ({reduced_chi_square:.2f}) > threshold ({max_reduced_chi2}). Plotting histogram only.")
+                    fit_results["reduced_chi_square"] = reduced_chi_square
+
+            metadata = parse_folder_metadata(pq_filepath)
+            run_summary = {
+                "file_name": Path(pq_filepath).name,
+                "temp_c": metadata.get("temp_c"),
+                "time_ns": metadata.get("time_ns"),
+                "bias_voltage": metadata.get("bias_voltage"),
+                "led_voltage": metadata.get("led_voltage")
+            }
+            
+            for i in range(4):
+                run_summary[f"mu_{i}"] = np.nan
+                
+            if fit_results["fit_successful"]:
+                num_to_extract = min(4, len(fit_results["peak_params"]))
+                for i in range(num_to_extract):
+                    run_summary[f"mu_{i}"] = float(fit_results["peak_params"][i, 0])
+            
+            summary_data.append(run_summary)
+
+            MAX_POINTS = 1_000_000
+            plot_df = df_chan.sample(n=MAX_POINTS, random_state=42) if len(df_chan) > MAX_POINTS else df_chan
+            
+            areas = plot_df['peak_integral'].values
+            baselines = plot_df['baseline'].values
+            sigmas = plot_df['std_dev'].values
+            
+            filtered_baselines = filter_extreme_outliers(baselines, multiplier=5.0)
+            filtered_sigmas = filter_extreme_outliers(sigmas, multiplier=5.0)
+            
+            fig, axes = plt.subplots(nrows=11, ncols=1, figsize=(7, 44), dpi=300)
+
+            plot_peak_area_histogram(axes[0], fit_results, colors[col_idx], metadata, target_channel, log)
+            if log:
+                axes[0].set_yscale('log')
+
+            if fit_results["fit_successful"]:
+                first_mus = fit_results["peak_params"][:5, 0]
+                for mu in first_mus:
+                    axes[0].axvline(x=mu, color='black', linestyle=':', alpha=0.7)
+                
+                mu_text = "\n".join([f"μ{idx}: {mu:.0f}" for idx, mu in enumerate(first_mus)])
+                axes[0].text(0.98, 0.80, mu_text, transform=axes[0].transAxes, va='top', ha='right', 
+                             fontsize=9, bbox=dict(facecolor='white', alpha=0.9, edgecolor='lightgray', pad=4))
+            
+            fit_and_plot_gaussian_hist(axes[1], filtered_baselines, "Baseline Histogram", "Baseline", 'green')
+            if log:
+                axes[1].set_yscale('log')
+                
+            fit_and_plot_gaussian_hist(axes[2], filtered_sigmas, "Sigma Histogram", "Sigma", 'orange')
+            if log:
+                axes[2].set_yscale('log')
+
+            plot_signals(axes[3:8], root_filepath, target_channel, num_samples, valid_indices=None)
+
+            plot_hexbin(axes[8], areas, baselines, "Baseline vs Area", "Area", "Baseline", fig)
+            plot_hexbin(axes[9], areas, sigmas, "Sigma vs Area", "Area", "Sigma", fig)
+            plot_hexbin(axes[10], sigmas, baselines, "Baseline vs Sigma", "Sigma", "Baseline", fig)
+
+            plt.tight_layout()
+            
+            temp_img_path = temp_dir_path / f"col_{col_idx:03d}.png"
+            fig.savefig(temp_img_path, format='png', bbox_inches='tight')
+            temp_image_paths.append(temp_img_path)
+
+            plt.close(fig)
+            plt.close('all')
+            del df_chan, plot_df, areas, baselines, sigmas, filtered_baselines, filtered_sigmas
+            gc.collect()
+
+        if not temp_image_paths:
+            print(f"\nERROR: Target channel '{target_channel}' was not found in ANY files.")
+            return 
+            
+        print("\n>>> All files processed. Stitching individual plots into a gigantic canvas... <<<")
+        stitch_images_to_pdf(temp_image_paths, final_save_path)
+        print(f"SUCCESS! Gigantic canvas PDF saved to: {final_save_path}")
+        
+        if summary_data and parquet_output_folder:
+            summary_df = pd.DataFrame(summary_data)
+            parquet_output_folder = Path(parquet_output_folder)
+            parquet_output_folder.mkdir(parents=True, exist_ok=True)
+            parquet_path = parquet_output_folder / f"{target_channel}_mu_summary.parquet"
+            
+            target_meta_cols = ["temp_c", "time_ns", "bias_voltage", "led_voltage"]
+            cols = summary_df.columns.tolist()
+            mu_cols = [c for c in cols if c.startswith('mu_')]
+            other_cols = [c for c in cols if c not in mu_cols and c not in target_meta_cols and c != "file_name"]
+            
+            summary_df = summary_df[["file_name"] + target_meta_cols + mu_cols + other_cols]
+            summary_df.to_parquet(parquet_path, index=False)
+            print(f"SUCCESS! Mu parameters and metadata saved to: {parquet_path}")
+'''
+
+
+
+
+
 
 def compare_parquet_data_all_channels(
-        parquet_folder, root_folder, 
-        bins=500, 
-        num_peaks=18,
-        actual_peaks_to_fit=7,
-        upper_percentile=95,
-        lower_percentile=0, 
-        num_samples=5,
-        max_reduced_chi2=None, 
-        target_channel=None, 
-        plot_output_folder=None,
-        parquet_output_folder=None, 
-        log=False):
-    
-    # 1. Get a list of all parquet files in your parquet folder
+    parquet_folder, root_folder,
+    bins=500,
+    num_samples=5,
+    max_peaks=5,
+    max_reduced_chi2=None,
+    lower_percentile=0, upper_percentile=96,
+    target_channel=None,
+    plot_output_folder=None,
+    parquet_output_folder=None,
+    log=False,
+    overwrite=False
+):
     parquet_files_list = get_parquet_files(parquet_folder)
-
-    # 2. Use the helper function to find the corresponding root files
     matched_roots = get_matching_root_files(parquet_files_list, root_folder)
 
-    # 3. Filter out any parquet files that don't have a matching root file
-    valid_pqs = []
-    valid_rts = []
+    valid_pqs, valid_rts = [], []
     for pq, rt in zip(parquet_files_list, matched_roots):
         if rt is not None:
             valid_pqs.append(pq)
             valid_rts.append(rt)
 
-    # Determine the directory where PDFs are saved to check for existence
+    if not valid_pqs:
+        print("ERROR: No matching parquet and ROOT files found.")
+        return
+
     actual_plot_folder = plot_output_folder if plot_output_folder is not None else "comparisons_folder"
     save_dir = Path(actual_plot_folder)
 
-    # 4. NOW pass the matched lists into the plotting function
-    if target_channel == None:
-        target_channels = ['ch00','ch01','ch02','ch03','ch04','ch05','ch06','ch07','ch08','ch09','ch10','ch11','ch12','ch13','ch14','ch15']
+    if target_channel is None:
+        channels = [f"ch{i:02d}" for i in range(16)]
+    elif isinstance(target_channel, str):
+        channels = [target_channel]
+    else:
+        channels = list(target_channel)
 
-        for channel in target_channels:
-            # ==========================================
-            # NEW: Skip computation if the PDF exists
-            # ==========================================
-            final_save_path = save_dir / f"{channel}_gigantic_canvas.pdf"
-            if final_save_path.exists():
+    for channel in channels:
+        final_save_path = save_dir / f"{channel}_gigantic_canvas.pdf"
+        if final_save_path.exists():
+            if overwrite:
+                final_save_path.unlink()
+            else:
                 print(f"Skipping channel '{channel}': {final_save_path} already exists.")
                 continue
-            # ==========================================
-                
-            print(f"Processing channel: {channel}")
-            compare_parquet_and_root_data(
-                parquet_files=valid_pqs,
-                root_files=valid_rts,
-                target_channel=channel,
-                plot_output_folder=plot_output_folder,
-                parquet_output_folder=parquet_output_folder,
-                upper_percentile=upper_percentile,
-                lower_percentile=lower_percentile,
-                num_peaks=num_peaks,
-                num_samples=num_samples,
-                bins=bins,
-                max_reduced_chi2=max_reduced_chi2,
-                actual_peaks_to_fit=actual_peaks_to_fit,
-                log=log
-            )    
-    else:
-        # ==========================================
-        # NEW: Skip computation if the PDF exists
-        # ==========================================
-        final_save_path = save_dir / f"{target_channel}_gigantic_canvas.pdf"
-        if final_save_path.exists():
-            print(f"Skipping channel '{target_channel}': {final_save_path} already exists.")
-            return
-        # ==========================================
 
-        print(f"Processing channel: {target_channel}")
+        print(f"Processing channel: {channel}")
         compare_parquet_and_root_data(
             parquet_files=valid_pqs,
             root_files=valid_rts,
-            target_channel=target_channel,
-            plot_output_folder=plot_output_folder,
-            parquet_output_folder=parquet_output_folder,
-            upper_percentile=upper_percentile,
-            lower_percentile=lower_percentile,
-            num_peaks=num_peaks,
-            num_samples=num_samples,
+            target_channel=channel,
             bins=bins,
+            max_peaks=max_peaks,
             max_reduced_chi2=max_reduced_chi2,
-            actual_peaks_to_fit=actual_peaks_to_fit,
-            log=log
+            lower_percentile=lower_percentile,
+            upper_percentile=upper_percentile,
+            plot_output_folder=actual_plot_folder,
+            parquet_output_folder=parquet_output_folder,
+            log=log,
+            num_samples=num_samples,
         )
 
 
@@ -3018,97 +3259,164 @@ def compare_parquet_data_all_channels(
 
 
 
-def get_gains(summary_files, target_files, plot_folder):
+def _matches_filter(value, allowed_values):
+    """Helper to check if a metadata value matches a single filter or list of filters."""
+    if allowed_values is None:
+        return True
+    if not isinstance(allowed_values, (list, tuple, set)):
+        allowed_values = [allowed_values]
+
+    try:
+        val_num = float(value)
+        return any(val_num == float(a) for a in allowed_values)
+    except (ValueError, TypeError):
+        return str(value) in [str(a) for a in allowed_values]
+
+
+def _format_filter_tag(prefix, values, unit=""):
+    """Format a filter parameter into a clean filename tag (e.g., 'bias_52-54V')."""
+    if values is None:
+        return None
+    if not isinstance(values, (list, tuple, set)):
+        values = [values]
+    formatted = "-".join(str(v) for v in values)
+    return f"{prefix}_{formatted}{unit}"
+
+
+def get_gains(
+    summary_files,
+    plot_folder,
+    target_files=None,
+    bias_voltage=None,
+    led_voltage=None,
+):
     # Ensure summary_files is a list, even if a single string is passed
     if isinstance(summary_files, str):
         summary_files = [summary_files]
-        
-    # Parse metadata of all target files once
-    # (Assuming parse_folder_metadata is defined elsewhere)
-    metadata = [parse_folder_metadata(f) for f in target_files]
+
+    if not summary_files:
+        print("Warning: No summary files provided.")
+        return {}
+
+    # Normalize target_files to a set if provided
+    if isinstance(target_files, str):
+        target_files = {target_files}
+    elif target_files is not None:
+        target_files = set(target_files)
 
     # Set up the plot
     plt.figure(figsize=(12, 6))
 
-    # Dictionary to store results, now nested by channel
+    # Dictionary to store results, nested by channel
     results = {}
+    mu_cols = []
+    x_values = np.array([])
 
-    # Loop over each summary file (representing different channels)
+    # Loop over each provided summary file
     for summary_file in summary_files:
-        # Load the data
         df = pd.read_parquet(summary_file)
-        
-        # Extract channel from filename (e.g., looks for 'ch02', 'ch11', case-insensitive)
+
+        # Extract channel from filename (e.g., 'ch02', 'ch11', case-insensitive)
         base_name = os.path.basename(summary_file)
         ch_match = re.search(r'(ch\d+)', base_name, re.IGNORECASE)
         channel_name = ch_match.group(1).lower() if ch_match else base_name.split('.')[0]
-        
-        # Initialize the nested dictionary for this channel
+
         results[channel_name] = {}
+
+        # Filter DataFrame by target_files first if specified
+        if target_files is not None:
+            df = df[df['file_name'].isin(target_files)]
+            if df.empty:
+                print(f"Warning: None of the target_files found in {channel_name} summary.")
+                continue
 
         # Identify and sort the 'mu_' columns numerically
         mu_cols = [col for col in df.columns if str(col).startswith('mu_')]
         mu_cols = sorted(mu_cols, key=lambda x: int(x.split('_')[1]))
         x_values = np.arange(len(mu_cols))
 
-        # Loop through files and metadata simultaneously
-        for file_name, meta in zip(target_files, metadata):
-            filtered_df = df[df['file_name'] == file_name]
-            
-            if not filtered_df.empty:
-                y_values = filtered_df[mu_cols].iloc[0].values.astype(float)
-                
-                # Filter out NaN values before fitting
-                valid_idx = np.isfinite(y_values)
-                x_valid = x_values[valid_idx]
-                y_valid = y_values[valid_idx]
-                
-                if len(x_valid) > 1:
-                    # Perform linear fit
-                    slope, intercept = np.polyfit(x_valid, y_valid, 1)
-                    
-                    # Store gain and mu values under the specific channel
-                    results[channel_name][file_name] = {
-                        'gain': slope,
-                        'mu_values': dict(zip(mu_cols, y_values))
-                    }
-                    
-                    fit_line = slope * x_valid + intercept
-                    
-                    # Create labels including the channel name
-                    bias = meta.get('bias_voltage', 'N/A')
-                    led = meta.get('led_voltage', 'N/A')
-                    clean_label = f"{channel_name} | Bias: {bias}V, LED: {led}V"
-                    
-                    # Plot line and scatter, sharing the same color per pair
-                    line, = plt.plot(x_valid, fit_line, linestyle='--', 
-                                    label=f"[{channel_name}] Fit Gain: {slope:.1f}")
-                    
-                    plt.scatter(x_valid, y_valid, marker='o', color=line.get_color(), 
-                                label=f"Data: {clean_label}")
-                else:
-                    print(f"Warning: Not enough valid data points to fit '{file_name}' for {channel_name}.")
+        # Process each matching row
+        for _, row in df.iterrows():
+            file_name = row['file_name']
+            meta = parse_folder_metadata(file_name)
+            bias = meta.get('bias_voltage', 'N/A')
+            led = meta.get('led_voltage')
+
+            # Skip this file if LED voltage is not present
+            if led is None or pd.isna(led) or str(led).strip() in ('', 'N/A'):
+                print(f"Skipping '{file_name}' for {channel_name}: LED voltage not present.")
+                continue
+
+            # Apply bias_voltage and led_voltage filters
+            if not _matches_filter(bias, bias_voltage):
+                continue
+            if not _matches_filter(led, led_voltage):
+                continue
+
+            # Apply bias_voltage and led_voltage filters
+            if not _matches_filter(bias, bias_voltage):
+                continue
+            if not _matches_filter(led, led_voltage):
+                continue
+
+            y_values = row[mu_cols].values.astype(float)
+
+            # Filter out NaN/Inf values before fitting
+            valid_idx = np.isfinite(y_values)
+            x_valid = x_values[valid_idx]
+            y_valid = y_values[valid_idx]
+
+            if len(x_valid) > 1:
+                # Perform linear fit
+                slope, intercept = np.polyfit(x_valid, y_valid, 1)
+
+                # Store gain and mu values under the specific channel
+                results[channel_name][file_name] = {
+                    'gain': slope,
+                    'mu_values': dict(zip(mu_cols, y_values))
+                }
+
+                fit_line = slope * x_valid + intercept
+                clean_label = f"{channel_name} | Bias: {bias}V, LED: {led}V"
+
+                # Plot line and scatter, sharing the same color per pair
+                line, = plt.plot(x_valid, fit_line, linestyle='--',
+                                 label=f"[{channel_name}] Fit Gain: {slope:.1f}")
+
+                plt.scatter(x_valid, y_valid, marker='o', color=line.get_color(),
+                            label=f"Data: {clean_label}")
             else:
-                print(f"Warning: No data found for '{file_name}' in {channel_name} summary.")
+                print(f"Warning: Not enough valid data points to fit '{file_name}' for {channel_name}.")
 
     # Format the plot
-    
     plt.xlabel('mu Index')
-    plt.ylabel('Value')
+    plt.ylabel('ADC')
     all_channels = ", ".join(results.keys())
     plt.title(f'mu Values and Linear Fits for channels: {all_channels}')
-    
-    # We use the last mu_cols to set ticks, assuming all files share the same mu_cols structure
-    plt.xticks(ticks=x_values, labels=mu_cols, rotation=45)
+    if len(x_values) > 0:
+        plt.xticks(ticks=x_values, labels=mu_cols, rotation=45)
 
-    # Place legend outside
     plt.legend(bbox_to_anchor=(1.05, 1), loc='upper left')
     plt.grid(True, linestyle='--', alpha=0.7)
     plt.tight_layout()
 
+    # Build dynamic filename from channels and active filters
+    filename_parts = ["gains_plot"]
+    if results:
+        filename_parts.append("-".join(results.keys()))
+    if bias_voltage is not None:
+        filename_parts.append(_format_filter_tag("bias", bias_voltage, "V"))
+    if led_voltage is not None:
+        filename_parts.append(_format_filter_tag("led", led_voltage, "V"))
+    if target_files is not None:
+        filename_parts.append(f"targets_{len(target_files)}files")
+
+    # Sanitize filename to avoid invalid path characters
+    safe_name = re.sub(r'[^\w.\-]', '_', "_".join(filename_parts)) + ".pdf"
+
     # Save the plot
     os.makedirs(plot_folder, exist_ok=True)
-    plot_path = os.path.join(plot_folder, "gains_plot.pdf")
+    plot_path = os.path.join(plot_folder, safe_name)
     plt.savefig(plot_path, bbox_inches='tight')
     print(f"\nPlot successfully saved to: {plot_path}")
     plt.close()
@@ -3119,7 +3427,7 @@ def get_gains(summary_files, target_files, plot_folder):
         print(f"\n--- {ch.upper()} ---")
         for file, data in files_data.items():
             print(f"{file}: {data['gain']:.4f}")
-            
+
     return results
 
     
@@ -3148,17 +3456,6 @@ def filter_extreme_outliers(data, multiplier=5.0):
 
 
 
-
-
-
-
-
-
-
-
-
-
-
 def _extract_params(name_string):
     """
     Helper function to apply all regex searches to a given string.
@@ -3166,10 +3463,10 @@ def _extract_params(name_string):
     """
     metadata = {}
     
-    # Lowercase everything for easier regex matching (handles 'V' vs 'v', 'C' vs 'c')
+    # Lowercase everything for easier regex matching
     ns = name_string.lower()
     
-    # Auto-detect file format: Type B uses underscores, Type A uses only hyphens
+    # Auto-detect file format
     is_type_b = "_" in ns
     
     # 1. Extract Timestamp (Typically Type A only)
@@ -3186,22 +3483,7 @@ def _extract_params(name_string):
         metadata["mode"] = mode_str
         metadata["channel_type"] = mode_str.lower() + "-ch"
 
-    # 3 & 8. Extract Voltages (Bias and LED/Pulse)
-    # Looks for matches like "-54v", "_54v", "-2-89v", "_3.1v"
-    all_voltages = re.findall(r"[-_]([0-9]+(?:[-.][0-9]+)?)[v]", ns)
-    if all_voltages:
-        # Helper to parse float based on the file format
-        def parse_v(v_str):
-            return float(v_str) if is_type_b else float(v_str.replace("-", "."))
-            
-        metadata["bias_voltage"] = parse_v(all_voltages[0])
-        
-        if len(all_voltages) >= 2:
-            led_v = parse_v(all_voltages[-1])
-            metadata["pulse_voltage"] = led_v
-            metadata["led_voltage"] = led_v
-
-    # 4. Extract Frequency (handles hz and khz)
+    # 4. Extract Frequency
     freq_match = re.search(r"[-_](\d+)(k?)hz", ns)
     if freq_match:
         val = float(freq_match.group(1))
@@ -3217,7 +3499,6 @@ def _extract_params(name_string):
     temp_match = re.search(r"[-_](-?\d+)c(?:[-_]|$)", ns)
     if temp_match:
         temp_val = float(temp_match.group(1))
-        # Type A stores "160" but implies -160. Type B explicitly stores "-120".
         if temp_val > 40:
             temp_val = -temp_val
         metadata["temp_c"] = temp_val
@@ -3231,28 +3512,202 @@ def _extract_params(name_string):
     if re.search(r"dark[-_]?count", ns):
         metadata["is_dark_count"] = True
 
-    # 10. Extract Amplifier Range 
-    # Finds the two sets of numbers between the 'c' (temp) and the 'v' (bias voltage)
-    amp_match = re.search(r"c[-_]([+-]?\d+(?:[-.]\d+)?)[-_]([+-]?\d+(?:[-.]\d+)?)[-_](?=\d+(?:[-.]\d+)?[v])", ns)
-    
-    if amp_match:
-        val1_str = amp_match.group(1)
-        val2_str = amp_match.group(2)
+    # ---------------------------------------------------------
+    # VOLTAGES & AMP RANGE PARSING
+    # ---------------------------------------------------------
+    if is_type_b:
+        # Type B has explicit decimal dots and underscores. Regex works perfectly here.
+        all_voltages = re.findall(r"_([0-9]+(?:[.][0-9]+)?)[v]", ns)
+        if all_voltages:
+            metadata["bias_voltage"] = float(all_voltages[0])
+            if len(all_voltages) >= 2:
+                led_v = float(all_voltages[-1])
+                metadata["pulse_voltage"] = led_v
+                metadata["led_voltage"] = led_v
         
-        if is_type_b:
-            # Type B has explicit signs and explicit decimal dots (e.g., "+0.5" and "-3")
-            val1, val2 = float(val1_str), float(val2_str)
-            metadata["amp_min_v"] = min(val1, val2)
-            metadata["amp_max_v"] = max(val1, val2)
-        else:
-            # Type A uses hyphens for decimals (e.g., "0-5" and "2-5") and implicit negative min
-            val1 = float(val1_str.replace("-", "."))
-            val2 = float(val2_str.replace("-", "."))
-            metadata["amp_min_v"] = -val1
-            metadata["amp_max_v"] = val2
+        amp_match = re.search(r"c_([+-]?\d+(?:[.]\d+)?)(?:_([+-]?\d+(?:[.]\d+)?))?_(?=\d+(?:[.]\d+)?[v])", ns)
+        if amp_match:
+            val1 = float(amp_match.group(1))
+            if amp_match.group(2):
+                val2 = float(amp_match.group(2))
+                metadata["amp_min_v"] = min(val1, val2)
+                metadata["amp_max_v"] = max(val1, val2)
+            else:
+                metadata["amp_min_v"] = -val1
+                metadata["amp_max_v"] = val1
+    else:
+        # Type A requires tokenizing the block between temperature and frequency
+        # Extract the exact block (e.g. "5-5-56v" or "0-5-3-52v")
+        cb_match = re.search(r"\dc-(.+?)-(?=\d+k?hz)", ns)
+        
+        if cb_match:
+            cb_str = cb_match.group(1)
+            if cb_str.endswith("v"):
+                cb_str = cb_str[:-1]
+            
+            parts = cb_str.split("-")
+            if len(parts) >= 2:
+                # The last number is strictly the bias voltage (56 in this case)
+                bias_str = parts.pop()
+                metadata["bias_voltage"] = float(bias_str)
+                
+                # The remaining numbers are strictly the amplifier ranges
+                if len(parts) == 1:
+                    metadata["amp_min_v"] = -float(parts[0])
+                    metadata["amp_max_v"] = float(parts[0])
+                elif len(parts) == 2:
+                    # e.g., "5" and "5"
+                    metadata["amp_min_v"] = -float(parts[1])
+                    metadata["amp_max_v"] = float(parts[0])
+                elif len(parts) == 3:
+                    # Handles the "0-5-3" scenario from multi-ch files
+                    if parts[0] == "0":
+                        metadata["amp_max_v"] = float(f"0.{parts[1]}")
+                        metadata["amp_min_v"] = -float(parts[2])
+                    else:
+                        metadata["amp_max_v"] = float(parts[0])
+                        metadata["amp_min_v"] = -float(f"{parts[1]}.{parts[2]}")
+                elif len(parts) == 4:
+                    metadata["amp_max_v"] = float(f"{parts[0]}.{parts[1]}")
+                    metadata["amp_min_v"] = -float(f"{parts[2]}.{parts[3]}")
+
+        # Extract LED voltage (it exists directly between 'ns' and the trailing hash)
+        if not metadata.get("is_dark_count"):
+            led_match = re.search(r"ns-(.+?)[v](?:-|$)", ns)
+            if led_match:
+                # Reconstruct the decimal from hyphen notation (e.g., "2-7" -> 2.7)
+                led_str = led_match.group(1).replace("-", ".")
+                led_v = float(led_str)
+                metadata["pulse_voltage"] = led_v
+                metadata["led_voltage"] = led_v
 
     return metadata
 
+
+
+#find plots in a region of interest and plot these 
+def plot_shoulder_pulses(
+    root_filepath,
+    channel_name,
+    area_min,
+    area_max,
+    num_to_plot=5,
+    apply_3sigma_cut=True
+):
+    """ Finds and plots waveforms whose integrated area falls in [area_min, area_max]. """
+    found_waveforms = []
+    found_info = []
+    global_event_offset = 0
+
+    for data_dict in uproot.iterate(
+        f"{root_filepath}:Events",
+        expressions=[channel_name],
+        library="np",
+        step_size="100 MB"
+    ):
+        waveforms = data_dict[channel_name]
+        if waveforms.dtype == 'O':
+            waveforms = np.vstack(waveforms)
+
+        n_events = len(waveforms)
+
+        # Same baseline & peak logic as analyse_root_data
+        baseline_window = waveforms[:, baseline_start_64:baseline_end_64]
+        baselines = np.mean(baseline_window, axis=1)
+        std_devs = np.std(baseline_window, axis=1)
+
+        corrected = waveforms - baselines[:, None]
+        peaks = np.argmin(corrected[:, peak_start_64:peak_end_64], axis=1) + peak_start_64
+        peak_values = corrected[np.arange(n_events), peaks]
+
+        if apply_3sigma_cut:
+            valid_mask = peak_values < (-3 * std_devs)
+        else:
+            valid_mask = np.ones(n_events, dtype=bool)
+
+        valid_indices = np.where(valid_mask)[0]
+        if len(valid_indices) == 0:
+            global_event_offset += n_events
+            continue
+
+        valid_wf = corrected[valid_mask]
+        valid_peaks = peaks[valid_mask]
+
+        # Same zero-crossing integration
+        num_samples = valid_wf.shape[1]
+        indices = np.arange(num_samples)
+        above_baseline = (valid_wf >= 0)
+
+        left_valid = above_baseline & (indices < valid_peaks[:, None])
+        left_crossings = np.max(np.where(left_valid, indices, 0), axis=1)
+
+        right_valid = above_baseline & (indices > valid_peaks[:, None])
+        right_crossings = np.min(np.where(right_valid, indices, num_samples - 1), axis=1)
+
+        integration_mask = (indices >= left_crossings[:, None]) & (indices <= right_crossings[:, None])
+        areas = -1 * np.sum(valid_wf * integration_mask, axis=1)  # Positive area
+
+        # Filter for the shoulder region
+        shoulder_hits = np.where((areas >= area_min) & (areas <= area_max))[0]
+
+        for hit in shoulder_hits:
+            orig_idx = valid_indices[hit]
+            found_waveforms.append(waveforms[orig_idx])
+            found_info.append({
+                "event_id": global_event_offset + orig_idx,
+                "area": areas[hit],
+                "baseline": baselines[orig_idx],
+                "left": left_crossings[hit],
+                "right": right_crossings[hit],
+                "peak": valid_peaks[hit]
+            })
+            if len(found_waveforms) >= num_to_plot:
+                break
+
+        if len(found_waveforms) >= num_to_plot:
+            break
+
+        global_event_offset += n_events
+
+    if not found_waveforms:
+        print(f"No pulses found in area range [{area_min}, {area_max}].")
+        return
+
+    # Plot the extracted shoulder pulses
+    fig, axes = plt.subplots(len(found_waveforms), 1, figsize=(10, 3.5 * len(found_waveforms)), sharex=True)
+    if len(found_waveforms) == 1:
+        axes = [axes]
+
+    for ax, wf, info in zip(axes, found_waveforms, found_info):
+        x = np.arange(len(wf))
+        ax.plot(x, wf, color='blue', lw=1.2)
+        ax.axhline(info["baseline"], color='green', ls='--', lw=1, label='Baseline')
+        ax.axvline(info["left"], color='black', ls='--', lw=1, label='Integration Window')
+        ax.axvline(info["right"], color='black', ls='--', lw=1)
+
+        # Shade the exact integrated region
+        mask = (x >= info["left"]) & (x <= info["right"])
+        ax.fill_between(x[mask], wf[mask], info["baseline"], color='magenta', alpha=0.3)
+
+        ax.set_title(
+            f"Event {info['event_id']} | Area: {info['area']:.0f} ADC | "
+            f"Width: {info['right'] - info['left']} samples"
+        )
+        ax.set_ylabel("ADC")
+        ax.grid(True, linestyle=':', alpha=0.6)
+        ax.legend(loc="lower right", fontsize=8)
+
+    axes[-1].set_xlabel("Samples")
+    plt.tight_layout()
+    plt.show()
+
+
+
+
+
+
+
+#Backup
 
 def parse_folder_metadata(filepath):
     """
