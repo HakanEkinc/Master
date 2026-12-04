@@ -15,6 +15,7 @@ import math
 import seaborn as sns
 import gc
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.colors import LogNorm
 from PIL import Image
 import pyarrow as py
 import multiprocessing
@@ -127,7 +128,6 @@ def analyse_root_data_static(filepath, parquet_folder=None, device=None, suffix=
 
 def analyse_root_data(filepath, parquet_folder=None, suffix=None, apply_3sigma_cut=True):
     # Determine integration windows based on device
-    
     baseline_start, baseline_end = baseline_start_64, baseline_end_64
     peak_start, peak_end = peak_start_64, peak_end_64
 
@@ -146,7 +146,6 @@ def analyse_root_data(filepath, parquet_folder=None, suffix=None, apply_3sigma_c
         
         chunk_results = []
         for channel_name, waveforms in data_dict.items():
-            
             
             if waveforms.dtype == 'O': 
                 waveforms = np.vstack(waveforms)
@@ -174,6 +173,7 @@ def analyse_root_data(filepath, parquet_folder=None, suffix=None, apply_3sigma_c
             # ---------------------------------------------------------
             valid_waveforms = corrected_waveforms[valid_mask]
             valid_peaks = peaks[valid_mask]
+            valid_peak_amplitudes = peak_values[valid_mask]  # <-- Added
             valid_baselines = baselines[valid_mask]
             valid_std_devs = std_devs[valid_mask]
             
@@ -200,6 +200,7 @@ def analyse_root_data(filepath, parquet_folder=None, suffix=None, apply_3sigma_c
                 "channel": channel_name,
                 "baseline": valid_baselines,
                 "std_dev": valid_std_devs,
+                "peak_amplitude": valid_peak_amplitudes,  # <-- Added (negative, matching peak_integral)
                 "peak_integral": integrals
             })
             chunk_results.append(chunk_df)
@@ -2776,7 +2777,6 @@ def fit_first_five_peaks_for_gain(
 
 
 
-
 def compare_parquet_and_root_data(
     parquet_files, root_files, target_channel, 
     bins=500, max_peaks=5, max_reduced_chi2=2.0,
@@ -2795,18 +2795,29 @@ def compare_parquet_and_root_data(
     if final_save_path.exists():
         print(f"Skipping channel '{target_channel}': {final_save_path} already exists.")
         return
+
+    def _sort_key(pair):
+        meta = parse_folder_metadata(pair[0])
+        bias = meta.get("bias_voltage")
+        led = meta.get("led_voltage")
+        return (
+            float(bias) if bias is not None else float("inf"),
+            float(led) if led is not None else float("inf"),
+        )
+
+    sorted_file_pairs = sorted(zip(parquet_files, root_files), key=_sort_key)
         
-    colors = plt.cm.tab10(np.linspace(0, 1, len(parquet_files)))
+    colors = plt.cm.tab10(np.linspace(0, 1, len(sorted_file_pairs)))
     temp_image_paths = []
     summary_data = []
 
-    print(f"Starting plot generation for '{target_channel}'. Total files: {len(parquet_files)}.")
+    print(f"Starting plot generation for '{target_channel}'. Total files: {len(sorted_file_pairs)}.")
 
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_dir_path = Path(temp_dir)
 
-        for col_idx, (pq_filepath, root_filepath) in enumerate(zip(parquet_files, root_files)):
-            print(f"--- Processing {col_idx + 1} / {len(parquet_files)}: {Path(pq_filepath).name} ---")
+        for col_idx, (pq_filepath, root_filepath) in enumerate(sorted_file_pairs):
+            print(f"--- Processing {col_idx + 1} / {len(sorted_file_pairs)}: {Path(pq_filepath).name} ---")
             
             try:
                 df_chan = pd.read_parquet(
@@ -2982,6 +2993,11 @@ def compare_parquet_and_root_data(
             summary_df = summary_df[["file_name"] + target_meta_cols + mu_cols + other_cols]
             summary_df.to_parquet(parquet_path, index=False)
             print(f"SUCCESS! Mu parameters and metadata saved to: {parquet_path}")
+
+
+
+
+
 
 '''
 def compare_parquet_and_root_data(
@@ -3451,11 +3467,6 @@ def filter_extreme_outliers(data, multiplier=5.0):
 
 
 
-
-
-
-
-
 def _extract_params(name_string):
     """
     Helper function to apply all regex searches to a given string.
@@ -3585,6 +3596,38 @@ def _extract_params(name_string):
 
 
 
+
+
+
+
+
+def parse_folder_metadata(filepath):
+    """
+    Extracts experimental parameters from the parent folder's name, 
+    falling back to the file name if a parameter is missing.
+    """
+    folder_name = os.path.basename(os.path.dirname(filepath))
+    file_name = os.path.splitext(os.path.basename(filepath))[0]
+    
+    file_meta = _extract_params(file_name)
+    folder_meta = _extract_params(folder_name)
+    
+    # **file_meta sets the defaults, **folder_meta overwrites them.
+    metadata = {
+        "raw_folder_name": folder_name,
+        **file_meta,
+        **folder_meta 
+    }
+    
+    return metadata
+
+
+
+
+
+
+
+
 #find plots in a region of interest and plot these 
 def plot_shoulder_pulses(
     root_filepath,
@@ -3659,7 +3702,8 @@ def plot_shoulder_pulses(
                 "baseline": baselines[orig_idx],
                 "left": left_crossings[hit],
                 "right": right_crossings[hit],
-                "peak": valid_peaks[hit]
+                "peak": valid_peaks[hit],
+                "peak_value": peak_values[orig_idx],  # Baseline-subtracted peak amplitude
             })
             if len(found_waveforms) >= num_to_plot:
                 break
@@ -3685,12 +3729,23 @@ def plot_shoulder_pulses(
         ax.axvline(info["left"], color='black', ls='--', lw=1, label='Integration Window')
         ax.axvline(info["right"], color='black', ls='--', lw=1)
 
+        # Mark the peak on the waveform
+        ax.plot(
+            info["peak"],
+            wf[info["peak"]],
+            marker='o',
+            color='red',
+            markersize=5,
+            label=f"Peak: {info['peak_value']:.1f} ADC"
+        )
+
         # Shade the exact integrated region
         mask = (x >= info["left"]) & (x <= info["right"])
         ax.fill_between(x[mask], wf[mask], info["baseline"], color='magenta', alpha=0.3)
 
         ax.set_title(
             f"Event {info['event_id']} | Area: {info['area']:.0f} ADC | "
+            f"Peak: {info['peak_value']:.1f} ADC | "
             f"Width: {info['right'] - info['left']} samples"
         )
         ax.set_ylabel("ADC")
@@ -3705,38 +3760,364 @@ def plot_shoulder_pulses(
 
 
 
+def _format_title(parquet_file, prefix):
+    meta = parse_folder_metadata(str(parquet_file))
+    mode = meta.get("mode", "")
+    lines = [f"{prefix} - {mode}" if mode else prefix]
+
+    if "temp_c" in meta:
+        temp_c = meta["temp_c"]
+        lines.append(f"{temp_c:.1f} °C / {temp_c + 273.15:.1f} K")
+
+    voltage_parts = []
+    if meta.get("is_dark_count"):
+        voltage_parts.append("LED: OFF (Dark)")
+    elif "led_voltage" in meta:
+        voltage_parts.append(f"LED: {meta['led_voltage']:.2f} V")
+    if "bias_voltage" in meta:
+        voltage_parts.append(f"SiPM: {meta['bias_voltage']:.1f} V")
+    if voltage_parts:
+        lines.append(" | ".join(voltage_parts))
+
+    return "\n".join(lines)
 
 
-#Backup
-
-def parse_folder_metadata(filepath):
-    """
-    Extracts experimental parameters from the parent folder's name, 
-    falling back to the file name if a parameter is missing.
-    """
-    folder_name = os.path.basename(os.path.dirname(filepath))
-    file_name = os.path.splitext(os.path.basename(filepath))[0]
-    
-    file_meta = _extract_params(file_name)
-    folder_meta = _extract_params(folder_name)
-    
-    # **file_meta sets the defaults, **folder_meta overwrites them.
-    metadata = {
-        "raw_folder_name": folder_name,
-        **file_meta,
-        **folder_meta 
-    }
-    
-    return metadata
-
-
-
-
-
-
+def _sort_channels(df):
+    return sorted(
+        df["channel"].unique(),
+        key=lambda x: int(x[2:]) if x.startswith("ch") and x[2:].isdigit() else x
+    )
 
 
 
+def plot_integral_vs_amplitude(parquet_file, output_folder="."):
+    df = pd.read_parquet(parquet_file).dropna(subset=["peak_integral", "peak_amplitude"])
+    if df.empty:
+        print(f"No valid data found in {parquet_file}.")
+        return None
+
+    channels = _sort_channels(df)
+    n_ch = len(channels)
+    ncols = min(4, n_ch)
+    nrows = math.ceil(n_ch / ncols)
+
+    fig, axes = plt.subplots(
+        nrows, ncols,
+        figsize=(6 * ncols, 4.5 * nrows),
+        squeeze=False,
+        layout="constrained"
+    )
+
+    for ax, ch in zip(axes.flat, channels):
+        ch_df = df[df["channel"] == ch]
+        integral = -ch_df["peak_integral"]
+        amplitude = -ch_df["peak_amplitude"]
+
+        h = ax.hist2d(
+            integral,
+            amplitude,
+            bins=(300, 200),
+            range=[[0, 18000], [0, amplitude.quantile(0.995)]],
+            norm=LogNorm(),
+            cmap="viridis"
+        )
+        fig.colorbar(h[3], ax=ax, label="Counts")
+        ax.set_xlabel("Area / Integral [ADC]")
+        ax.set_ylabel("Peak Amplitude [ADC]")
+        ax.set_title(ch)
+        ax.grid(True, alpha=0.3)
+
+    for ax in axes.flat[n_ch:]:
+        ax.set_visible(False)
+
+    fig.suptitle(_format_title(parquet_file, "Peak Amplitude vs. Integral"), fontsize=14)
+
+    out_dir = Path(output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = out_dir / f"integral_vs_amplitude_{Path(parquet_file).stem}.pdf"
+    fig.savefig(filename)
+    plt.close(fig)
+
+    print(f"Saved PDF to {filename}")
+    return filename
+
+
+
+
+
+
+def plot_gain_drift(parquet_file, output_folder="."):
+    df = pd.read_parquet(parquet_file).dropna(subset=["peak_integral"])
+    if df.empty:
+        print(f"No valid data found in {parquet_file}.")
+        return None
+
+    channels = _sort_channels(df)
+    n_ch = len(channels)
+    ncols = min(4, n_ch)
+    nrows = math.ceil(n_ch / ncols)
+
+    fig, axes = plt.subplots(
+        nrows, ncols,
+        figsize=(6 * ncols, 4.5 * nrows),
+        squeeze=False,
+        layout="constrained"
+    )
+
+    for ax, ch in zip(axes.flat, channels):
+        ch_df = df[df["channel"] == ch].reset_index(drop=True)
+        event_idx = ch_df.index
+        integral = -ch_df["peak_integral"]
+        y_max = min(18000, integral.quantile(0.995))
+
+        h = ax.hist2d(
+            event_idx,
+            integral,
+            bins=(200, 250),
+            range=[[0, len(event_idx)], [0, y_max]],
+            norm=LogNorm(),
+            cmap="viridis"
+        )
+        fig.colorbar(h[3], ax=ax, label="Counts")
+        ax.set_xlabel("Event Index (Time Progression)")
+        ax.set_ylabel("Area / Integral [ADC]")
+        ax.set_title(ch)
+        ax.grid(True, alpha=0.3)
+
+    for ax in axes.flat[n_ch:]:
+        ax.set_visible(False)
+
+    fig.suptitle(_format_title(parquet_file, "Gain / Temp Drift Check"), fontsize=14)
+
+    out_dir = Path(output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = out_dir / f"gain_drift_{Path(parquet_file).stem}.pdf"
+    fig.savefig(filename)
+    plt.close(fig)
+
+    print(f"Saved PDF to {filename}")
+    return filename
+
+
+def plot_baseline_check(parquet_file, output_folder="."):
+    df = pd.read_parquet(parquet_file).dropna(subset=["peak_integral", "baseline"])
+    if df.empty:
+        print(f"No valid data found in {parquet_file}.")
+        return None
+
+    channels = _sort_channels(df)
+    n_ch = len(channels)
+    ncols = min(4, n_ch)
+    nrows = math.ceil(n_ch / ncols)
+
+    fig, axes = plt.subplots(
+        nrows, ncols,
+        figsize=(6 * ncols, 4.5 * nrows),
+        squeeze=False,
+        layout="constrained"
+    )
+
+    for ax, ch in zip(axes.flat, channels):
+        ch_df = df[df["channel"] == ch]
+        integral = -ch_df["peak_integral"]
+        baseline = ch_df["baseline"]
+
+        y_max = min(18000, integral.quantile(0.995))
+        b_min, b_max = baseline.quantile(0.005), baseline.quantile(0.995)
+
+        h = ax.hist2d(
+            baseline,
+            integral,
+            bins=(200, 250),
+            range=[[b_min, b_max], [0, y_max]],
+            norm=LogNorm(),
+            cmap="viridis"
+        )
+        fig.colorbar(h[3], ax=ax, label="Counts")
+        ax.set_xlabel("Baseline [ADC]")
+        ax.set_ylabel("Area / Integral [ADC]")
+        ax.set_title(ch)
+        ax.grid(True, alpha=0.3)
+
+    for ax in axes.flat[n_ch:]:
+        ax.set_visible(False)
+
+    fig.suptitle(_format_title(parquet_file, "Baseline Artifact Check"), fontsize=14)
+
+    out_dir = Path(output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    filename = out_dir / f"baseline_check_{Path(parquet_file).stem}.pdf"
+    fig.savefig(filename)
+    plt.close(fig)
+
+    print(f"Saved PDF to {filename}")
+    return filename
+
+
+
+
+
+
+
+
+
+
+
+
+def plot_core_vs_shoulder_waveforms(
+    root_filepath,
+    channel_name="ch01",
+    core_range=(2500, 2700),
+    shoulder_range=(3200, 3800),
+    pre_samples=40,
+    post_samples=200,
+    max_events=3000,
+    output_folder="."
+):
+    baseline_start, baseline_end = baseline_start_64, baseline_end_64
+    peak_start, peak_end = 550, 620  # Widened to cover the full pulse minimum
+
+    core_sum = None
+    shoulder_sum = None
+    offsets = None
+    n_core, n_shoulder = 0, 0
+    total_valid = 0
+    sample_integrals = []
+
+    for data_dict in uproot.iterate(
+        f"{root_filepath}:Events",
+        filter_name=channel_name,
+        library="np",
+        step_size="100 MB"
+    ):
+        if channel_name not in data_dict:
+            print(f"Channel '{channel_name}' not found. Available: {list(data_dict.keys())}")
+            return None
+
+        waveforms = data_dict[channel_name]
+        if waveforms.dtype == "O":
+            waveforms = np.vstack(waveforms)
+
+        num_samples = waveforms.shape[1]
+
+        # On the first chunk, safely clamp pre/post window to fit inside the waveform
+        if offsets is None:
+            pre_samples = min(pre_samples, peak_start)
+            post_samples = min(post_samples, num_samples - peak_end - 1)
+            window_len = pre_samples + post_samples
+            offsets = np.arange(-pre_samples, post_samples)
+            core_sum = np.zeros(window_len, dtype=np.float64)
+            shoulder_sum = np.zeros(window_len, dtype=np.float64)
+
+        # Baseline subtraction
+        baseline_window = waveforms[:, baseline_start:baseline_end]
+        baselines = np.mean(baseline_window, axis=1)
+        std_devs = np.std(baseline_window, axis=1)
+        corrected = waveforms - baselines[:, None]
+
+        # Peak finding (negative pulses)
+        peaks = np.argmin(corrected[:, peak_start:peak_end], axis=1) + peak_start
+        peak_values = corrected[np.arange(len(waveforms)), peaks]
+
+        # 3-sigma cut + bounds check
+        valid_mask = (
+            (peak_values < -3 * std_devs)
+            & (peaks >= pre_samples)
+            & (peaks + post_samples < num_samples)
+        )
+
+        valid_wf = corrected[valid_mask]
+        valid_peaks = peaks[valid_mask]
+        total_valid += len(valid_wf)
+        if len(valid_wf) == 0:
+            continue
+
+        # Zero-crossing integration (matching your main analysis)
+        indices = np.arange(num_samples)
+        above_baseline = valid_wf >= 0
+        left_cross = np.max(np.where(above_baseline & (indices < valid_peaks[:, None]), indices, 0), axis=1)
+        right_cross = np.min(np.where(above_baseline & (indices > valid_peaks[:, None]), indices, num_samples - 1), axis=1)
+
+        int_mask = (indices >= left_cross[:, None]) & (indices <= right_cross[:, None])
+        integrals = -np.sum(valid_wf * int_mask, axis=1)  # Positive ADC area
+
+        if len(sample_integrals) < 5000:
+            sample_integrals.extend(integrals[:1000])
+
+        # Accumulate peak-aligned waveforms for Core
+        if n_core < max_events:
+            c_mask = (integrals >= core_range[0]) & (integrals <= core_range[1])
+            if np.any(c_mask):
+                c_wf = valid_wf[c_mask][: max_events - n_core]
+                c_p = valid_peaks[c_mask][: max_events - n_core]
+                aligned = c_wf[np.arange(len(c_wf))[:, None], c_p[:, None] + offsets[None, :]]
+                core_sum += np.sum(aligned, axis=0)
+                n_core += len(c_wf)
+
+        # Accumulate peak-aligned waveforms for Shoulder
+        if n_shoulder < max_events:
+            s_mask = (integrals >= shoulder_range[0]) & (integrals <= shoulder_range[1])
+            if np.any(s_mask):
+                s_wf = valid_wf[s_mask][: max_events - n_shoulder]
+                s_p = valid_peaks[s_mask][: max_events - n_shoulder]
+                aligned = s_wf[np.arange(len(s_wf))[:, None], s_p[:, None] + offsets[None, :]]
+                shoulder_sum += np.sum(aligned, axis=0)
+                n_shoulder += len(s_wf)
+
+        if n_core >= max_events and n_shoulder >= max_events:
+            break
+
+    if n_core == 0 or n_shoulder == 0:
+        print(f"Not enough events found (core={n_core}, shoulder={n_shoulder}, total_valid={total_valid}).")
+        print(f"Window used: pre={pre_samples}, post={post_samples}")
+        if sample_integrals:
+            q = np.percentile(sample_integrals, [5, 50, 95])
+            print(f"Sample integral percentiles (5%, 50%, 95%): {q}")
+        return None
+
+    # Invert so pulses point upward, then normalize each to peak = 1.0
+    avg_core = -(core_sum / n_core)
+    avg_shoulder = -(shoulder_sum / n_shoulder)
+
+    norm_core = avg_core / np.max(avg_core)
+    norm_shoulder = avg_shoulder / np.max(avg_shoulder)
+    residual = norm_shoulder - norm_core
+
+    # Plot: Top = Normalized Overlay, Bottom = Residual (Shoulder - Core)
+    fig, (ax1, ax2) = plt.subplots(
+        2, 1, figsize=(10, 7), sharex=True,
+        gridspec_kw={"height_ratios": [3, 1]},
+        layout="constrained"
+    )
+
+    ax1.plot(offsets, norm_core, lw=2, label=f"1-PE Core {core_range} ADC (n={n_core})")
+    ax1.plot(offsets, norm_shoulder, lw=2, ls="--", label=f"1-PE Shoulder {shoulder_range} ADC (n={n_shoulder})")
+    ax1.axvline(0, color="gray", ls=":", alpha=0.6)
+    ax1.set_ylabel("Normalised Amplitude")
+    ax1.set_title(f"{channel_name} — Peak-Aligned Average Waveforms")
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+
+    ax2.plot(offsets, residual, color="crimson", lw=1.5)
+    ax2.axhline(0, color="black", lw=0.8, alpha=0.6)
+    ax2.axvline(0, color="gray", ls=":", alpha=0.6)
+    ax2.set_xlabel("Samples Relative to Peak")
+    ax2.set_ylabel("Shoulder − Core")
+    ax2.grid(True, alpha=0.3)
+
+    fig.suptitle(_format_title(root_filepath, "Normalised Waveform Comparison"), fontsize=14)
+
+    out_dir = Path(output_folder)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    filename = out_dir / f"waveform_core_vs_shoulder_{channel_name}.pdf"
+    fig.savefig(filename)
+    plt.close(fig)
+
+    print(f"Saved PDF to {filename} (core={n_core}, shoulder={n_shoulder})")
+    return filename
 
 
 
